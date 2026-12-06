@@ -1,0 +1,1 @@
+`mtt1.magic2` contiene `(b'Secure My Games\n' + bytes(range(256))) * 1000` comprimido con LOLZ v22c4b (`lolz_x64.exe -d8 -mt2 -mtb2 -mtt1 entrada salida`). El binario `cls-magic2_x64.exe` de referencia reprodujo esa entrada byte a byte. [Distribución del compresor](https://github.com/CarldricGaming/Mini-Compressor/releases/tag/v2025.12.14)

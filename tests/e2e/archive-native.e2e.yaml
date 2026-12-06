@@ -1,0 +1,132 @@
+schema_version: 2
+id: archive-native
+adapter: cli
+timeout_ms: 30000
+covers:
+  - Makefile
+  - src/**
+  - src/**
+  - e2e/datos/freearc/**
+steps:
+  - run:
+      run: ["${repo}/build/release/smg", archive, list, "${repo}/e2e/datos/freearc/lzma.arc"]
+      expect_contains: 'lzma:mfbt4:d1m: disponible'
+  - run:
+      run: ["${repo}/build/release/smg", archive, extract, "${repo}/e2e/datos/freearc/lzma.arc", --dir, lzma-out]
+      expect_contains: 'Extracción FreeArc verificada: 2 entradas'
+      expect_file:
+        lzma-out/data/payload.txt: 'Archivo de prueba FreeArc.'
+        lzma-out/data/other.txt: 'Segundo archivo del mismo bloque.'
+  - run:
+      run: ["${repo}/build/release/smg", archive, extract, "${repo}/e2e/datos/freearc/stored.arc", --dir, stored-out]
+      expect_file:
+        stored-out/data/payload.txt: 'Archivo de prueba FreeArc.'
+        stored-out/data/other.txt: 'Segundo archivo del mismo bloque.'
+  - run:
+      run: [cmp, stored-out/data/other.txt, lzma-out/data/other.txt]
+  - run:
+      run: ["${repo}/build/release/smg", archive, list, "${repo}/e2e/datos/freearc/fitgirl-stored.arc"]
+      expect_contains: 'CRC de índices válido (FitGirl)'
+  - run:
+      run: ["${repo}/build/release/smg", archive, extract, "${repo}/e2e/datos/freearc/fitgirl-stored.arc", --dir, fitgirl-out]
+      expect_contains: 'Extracción FreeArc verificada: 2 entradas'
+  - run:
+      run: [diff, -r, stored-out, fitgirl-out]
+  - run:
+      run: ["${repo}/build/release/smg", archive, verify, "${repo}/e2e/datos/freearc/fitgirl-stored.arc", --dir, fitgirl-out]
+      expect_contains: 'CRC de archivos extraídos válido'
+  - run:
+      run: [sh, -c, 'printf X | dd of=fitgirl-out/data/payload.txt bs=1 count=1 conv=notrunc status=none']
+  - run:
+      run: ["${repo}/build/release/smg", archive, verify, "${repo}/e2e/datos/freearc/fitgirl-stored.arc", --dir, fitgirl-out]
+      expect_exit: 44
+      expect_stderr_contains: 'CRC no coincide'
+  - run:
+      run:
+        - python3
+        - -B
+        - -c
+        - |
+          from pathlib import Path
+          import sys
+
+          sys.path.insert(0, sys.argv[1])
+          from create import METHOD, create, fitgirl_crc
+          payload = bytes(range(256)) * (1 << 19) + bytes(range(37))
+          folder = Path("large-out/data")
+          folder.mkdir(parents=True)
+          (folder / "payload.bin").write_bytes(payload)
+          # CRC of this pattern from the byte-at-a-time FitGirl reference.
+          def checksum(data):
+              return 0xfce01cca if data is payload else fitgirl_crc(data)
+
+          Path("large-fitgirl.arc").write_bytes(create(METHOD, checksum, [[(b"payload.bin", payload)]]))
+        - ${repo}/e2e/datos/freearc
+  - run:
+      run: ["${repo}/build/release/smg", archive, verify, large-fitgirl.arc, --dir, large-out]
+      expect_contains: 'CRC de archivos extraídos válido'
+  - run:
+      run: [sh, -c, 'printf X | dd of=large-out/data/payload.bin bs=1 seek=67108883 count=1 conv=notrunc status=none']
+  - run:
+      run: ["${repo}/build/release/smg", archive, verify, large-fitgirl.arc, --dir, large-out]
+      expect_exit: 44
+      expect_stderr_contains: 'CRC no coincide'
+  - run:
+      run:
+        - python3
+        - -c
+        - |
+          from pathlib import Path
+          import sys
+          payload = b'Archivo de prueba FreeArc.'
+          for source, bad_payload, bad_index in [
+              (sys.argv[1], 'bad-payload.arc', 'bad-index.arc'),
+              (sys.argv[2], 'bad-fitgirl-payload.arc', 'bad-fitgirl-index.arc'),
+          ]:
+              data = Path(source).read_bytes()
+              assert data.count(payload) == 1
+              Path(bad_payload).write_bytes(data.replace(payload, b'X' + payload[1:]))
+              Path(bad_index).write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+        - ${repo}/e2e/datos/freearc/stored.arc
+        - ${repo}/e2e/datos/freearc/fitgirl-stored.arc
+  - run:
+      run: ["${repo}/build/release/smg", archive, extract, bad-payload.arc, --dir, bad-payload-out]
+      expect_exit: 44
+      expect_stderr_contains: 'CRC no coincide'
+  - run:
+      run: ["${repo}/build/release/smg", archive, list, bad-index.arc]
+      expect_exit: 44
+      expect_stderr_contains: 'CRC del descriptor no coincide'
+  - run:
+      run: ["${repo}/build/release/smg", archive, extract, bad-fitgirl-index.arc, --dir, bad-index-out]
+      expect_exit: 44
+      expect_stderr_contains: 'CRC del descriptor no coincide'
+  - run:
+      run: ["${repo}/build/release/smg", archive, extract, bad-fitgirl-payload.arc, --dir, bad-fitgirl-out]
+      expect_exit: 44
+      expect_stderr_contains: 'CRC no coincide'
+  - run:
+      run: [sh, -c, 'test ! -e bad-payload-out && test ! -e bad-fitgirl-out && test ! -e bad-index-out && test -z "$(find . -maxdepth 1 -name ".smg-arc-*")"']
+  - run:
+      run:
+        - python3
+        - -B
+        - -c
+        - |
+          from pathlib import Path
+          import sys
+          import zlib
+
+          sys.path.insert(0, sys.argv[1])
+          from create import METHOD, create
+          files = [[(f"block-{i}.txt".encode(), bytes([65 + i]) * (1 << 20))] for i in range(4)]
+          Path("multi.arc").write_bytes(create(METHOD, zlib.crc32, files))
+          Path("expected/data").mkdir(parents=True)
+          for [(name, content)] in files:
+              (Path("expected/data") / name.decode()).write_bytes(content)
+        - ${repo}/e2e/datos/freearc
+  - run:
+      run: ["${repo}/build/release/smg", archive, extract, multi.arc, --dir, multi-out]
+      expect_contains: 'Extracción FreeArc verificada: 4 entradas'
+  - run:
+      run: [diff, -r, expected, multi-out]

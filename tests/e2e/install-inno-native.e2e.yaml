@@ -1,0 +1,115 @@
+# Build smg with cargo build --release --locked -p secure-my-games.
+# Set SMG_E2E_RUNTIME to a Proton directory containing files/bin/wine.
+schema_version: 2
+id: install-inno-native
+adapter: cli
+timeout_ms: 180000
+covers:
+  - src/**
+  - src/**
+  - src/**
+  - src/**
+  - src/**
+  - src/**
+  - src/**
+  - e2e/datos/inno-native/**
+cli:
+  env:
+    HOME: ${work}/home
+    XDG_CONFIG_HOME: ${work}/config
+    XDG_DATA_HOME: ${work}/store
+steps:
+  - run:
+      run: [sh, -c, 'mkdir -p "$HOME/Desktop" "$XDG_CONFIG_HOME" && echo ''XDG_DESKTOP_DIR="$HOME/Desktop"'' > "$XDG_CONFIG_HOME/user-dirs.dirs"']
+  - run:
+      run:
+        - ${repo}/build/release/smg
+        - install
+        - --native
+        - --progress-json
+        - --id
+        - native-inno
+        - --runtime
+        - ${env:SMG_E2E_RUNTIME}
+        - --dir
+        - ${work}/game
+        - --expected-sha256
+        - 3ef13f9f8f9afb933cedb65168336b7cdcf7f70b86b2447bb5e985001947de7a
+        - ${repo}/e2e/datos/inno-native/setup.exe
+      expect_contains: 'Instalado: native-inno'
+      save_stdout: native_install_log
+      expect_file:
+        game/data/payload.txt: 'Archivo de prueba para la extracción nativa.'
+        store/secure-my-games/games/native-inno/recipe.json: 'inno-nativo'
+        store/applications/smg-native-inno.desktop: 'Name=SMG Native Inno Fixture'
+        home/Desktop/smg-native-inno.desktop: 'Name=SMG Native Inno Fixture'
+  - run:
+      run:
+        - python3
+        - -c
+        - |
+          import configparser, os, shlex, shutil, struct, subprocess, sys
+          from pathlib import Path
+
+          smg = Path(sys.argv[1])
+          data = Path(os.environ['XDG_DATA_HOME'])
+          icon = data / 'secure-my-games/games/native-inno/icon.png'
+          png = icon.read_bytes()
+          assert png.startswith(b'\x89PNG\r\n\x1a\n')
+          assert struct.unpack('>II', png[16:24]) == (32, 32)
+          for folder in (data / 'applications', Path.home() / 'Desktop'):
+              shortcut = folder / 'smg-native-inno.desktop'
+              assert os.access(shortcut, os.X_OK), shortcut
+              config = configparser.ConfigParser(interpolation=None)
+              config.read(shortcut)
+              entry = config['Desktop Entry']
+              assert Path(entry['Icon']) == icon, entry['Icon']
+              assert shlex.split(entry['Exec']) == [str(smg), 'run', 'native-inno']
+              if shutil.which('desktop-file-validate'):
+                  subprocess.run(['desktop-file-validate', shortcut], check=True)
+        - ${repo}/build/release/smg
+  - run:
+      run:
+        - python3
+        - -c
+        - |
+          import json, shutil, subprocess, sys
+
+          if shutil.which('clamscan'):
+              version = subprocess.check_output(['clamscan', '--version'], text=True)
+              if version.count('/') >= 2:
+                  events = [json.loads(line) for line in sys.argv[1].splitlines() if line.startswith('{')]
+                  report = next(event for event in events if event['event'] == 'scan')
+                  assert report['clamav']['status'] == 'ok', report
+        - ${var:native_install_log}
+  - run:
+      run: [sha256sum, game/bin/game.exe]
+      expect_contains: c9afbd7e7c824a7ff843a5f26aa7e48ac7dc6173d554240040595ee0dcf43756
+  - run:
+      run: ["${repo}/build/release/smg", install, --recipe, store/secure-my-games/games/native-inno/recipe.json, --id, reinstall, --dir, "${work}/reinstalled", --no-shortcut]
+      expect_contains: 'Instalado: reinstall'
+      expect_file:
+        store/secure-my-games/games/reinstall/recipe.json: 'inno-nativo'
+  - run:
+      run: [cmp, game/bin/game.exe, reinstalled/bin/game.exe]
+  - run:
+      run: [sh, -c, 'test ! -e "$XDG_DATA_HOME/applications/smg-reinstall.desktop" && test ! -e "$HOME/Desktop/smg-reinstall.desktop"']
+  - run:
+      run: ['${repo}/build/release/smg', install, --native, --id, wrong-hash, --dir, '${work}/wrong-hash', --expected-sha256, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', '${repo}/e2e/datos/inno-native/setup.exe']
+      expect_exit: 44
+      expect_stderr_contains: no coincide con el esperado
+  - run:
+      run: ['${repo}/build/release/smg', install, --native, --id, red, --dir, '${work}/red', '${repo}/e2e/datos/redtest/setup.exe']
+      expect_exit: 51
+      expect_stderr_contains: veredicto rojo
+  - run:
+      run: [sh, -c, 'mkdir external && cp "$1" external/setup.exe && touch external/fg-01.bin', fixture, '${repo}/e2e/datos/inno-native/setup.exe']
+  - run:
+      run: ['${repo}/build/release/smg', install, --native, --id, external, --dir, '${work}/external-game', external/setup.exe]
+      expect_exit: 44
+      expect_stderr_contains: archivos FitGirl externos
+  - run:
+      run: [sh, -c, 'test ! -e red && test ! -e wrong-hash && test ! -e external-game && test ! -e store/secure-my-games/games/red && test ! -e store/secure-my-games/games/wrong-hash && test ! -e store/secure-my-games/games/external']
+  # Free disk: drop installed games, Wine prefixes and scans; keep logs.
+  - run:
+      run: [sh, -ec, 'cd "$1" && find . -type d -name prefix -prune -exec rm -rf {} + && rm -rf game reinstalled external-game default selected store/secure-my-games/scans store/secure-my-games/runtimes package/*.bin && test -z "$(find . -type d -name prefix)"', sh, '${work}']

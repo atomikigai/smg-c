@@ -1,0 +1,75 @@
+schema_version: 2
+id: cli-subcommands
+adapter: cli
+timeout_ms: 60000
+covers:
+  - src/**
+  - Makefile
+cli:
+  env:
+    XDG_DATA_HOME: ${work}/store
+    HOME: ${work}/home
+steps:
+  - run:
+      run: [mkdir, -p, "${work}/store", "${work}/home", "${work}/lib"]
+  - run:
+      run: ["${repo}/build/asan/smg", --version]
+      expect_contains: 'smg 0.1.0'
+  - run:
+      run: ["${repo}/build/asan/smg", doctor, --json]
+      expect_json:
+        schema_version: 1
+  - run:
+      run: ["${repo}/build/asan/smg", doctor]
+      expect_contains: 'Sistema:'
+  - run:
+      run: ["${repo}/build/asan/smg", library, set, "${work}/lib"]
+      expect_contains: 'Biblioteca:'
+  - run:
+      run: ["${repo}/build/asan/smg", library, show]
+      expect_contains: "${work}/lib"
+  - run:
+      run: ["${repo}/build/asan/smg", plan, "${repo}/e2e/datos/inno-native/setup.exe"]
+      expect_json:
+        installer: inno
+        app_name: SMG Native Inno Fixture
+  - run:
+      run: ["${repo}/build/asan/smg", scan, "${repo}/e2e/datos/inno-native/setup.exe", --json, --report, "${work}/clean.md"]
+      expect_json:
+        installer: inno
+        app_name: SMG Native Inno Fixture
+      expect_file:
+        clean.md: '# Análisis estático: SMG Native Inno Fixture'
+  - run:
+      run: ["${repo}/build/asan/smg", scan, "${repo}/e2e/datos/redtest/setup.exe", --report, "${work}/red.md"]
+      expect_exit: 51
+      expect_stderr_contains: 'veredicto rojo'
+      expect_file:
+        red.md: '**Veredicto: Rojo**'
+  - run:
+      run: ["${repo}/build/asan/smg", rules, status]
+      expect_contains: 'YARA:'
+  - run:
+      run: ["${repo}/build/asan/smg", runtime, list]
+  - run:
+      run: ["${repo}/build/asan/smg", prefix, list]
+  - run:
+      run: ["${repo}/build/asan/smg", integrate]
+      expect_contains: 'Instalar con secure-my-games'
+  - run:
+      run: ["${repo}/build/asan/smg", integrate, --remove]
+      expect_contains: 'Integración retirada'
+  - run:
+      run: ["${repo}/build/asan/smg", inspect, "${repo}/e2e/datos/inno-native/setup.exe", --json]
+      expect_json:
+        installer: inno
+        mode: silent
+  - run:
+      run: ["${repo}/build/asan/smg", archive, list, "${repo}/e2e/datos/freearc/lzma.arc"]
+      expect_contains: 'lzma:mfbt4:d1m: disponible'
+  - run:
+      run: ["${repo}/build/asan/smg", archive, decode-srep, "${repo}/e2e/datos/srep/future-lz.srep", --output, "${work}/srep-asan.out", --size, '10240000']
+      expect_contains: 'SREP v3 decodificado: 10240000 bytes'
+  - run:
+      run: ["${repo}/build/asan/smg", archive, decode-xtool, "${repo}/e2e/datos/xtool/streams.xtl", --output, "${work}/xtl-asan.out", --size, '1513', --jobs, '2']
+      expect_contains: 'XTool decodificado: 1513 bytes'

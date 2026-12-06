@@ -1,0 +1,37 @@
+schema_version: 2
+id: archive-srep
+adapter: cli
+timeout_ms: 30000
+covers:
+  - src/**
+  - src/**
+  - src/**
+  - e2e/datos/srep/**
+steps:
+  - run:
+      run: ["${repo}/build/release/smg", archive, decode-srep, "${repo}/e2e/datos/srep/future-lz.srep", --output, decoded, --size, '10240000']
+      expect_contains: 'SREP v3 decodificado: 10240000 bytes'
+  - run:
+      run:
+        - python3
+        - -c
+        - |
+          from pathlib import Path
+          import sys
+
+          # Fixture produced by SREP 3.93a with -m3f -hash-.
+          assert Path("decoded").read_bytes() == bytes(range(256)) * 40_000
+          data = Path(sys.argv[1]).read_bytes()
+          # Keep the entire first block and remove the second block.
+          Path("truncated.srep").write_bytes(data[:1100])
+        - ${repo}/e2e/datos/srep/future-lz.srep
+  - run:
+      run: ["${repo}/build/release/smg", archive, decode-srep, truncated.srep, --output, incomplete, --size, '10240000']
+      expect_exit: 44
+      expect_stderr_contains: 'no se pudo decodificar SREP'
+  - run:
+      run: ["${repo}/build/release/smg", archive, decode-srep, "${repo}/e2e/datos/srep/future-lz.srep", --output, wrong-size, --size, '8388608']
+      expect_exit: 44
+      expect_stderr_contains: 'flujo SREP v3 inválido'
+  - run:
+      run: [sh, -c, 'test ! -e incomplete && test ! -e wrong-size']

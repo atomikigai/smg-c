@@ -1,0 +1,21 @@
+schema_version: 2
+id: archive-magic2
+adapter: cli
+timeout_ms: 30000
+covers:
+  - src/**
+  - src/**
+  - src/**
+  - e2e/datos/magic2/**
+steps:
+  - run:
+      run: ["${repo}/build/release/smg", archive, inspect-magic2, "${repo}/e2e/datos/magic2/mtt1.magic2"]
+      expect_contains: '1 registro, preámbulo de 11 bytes, registro máximo de 309 bytes'
+  - run:
+      run: ["${repo}/build/release/smg", archive, inspect-magic2, "${repo}/e2e/datos/magic2/mtt1.magic2", --length, '342']
+      expect_exit: 44
+      expect_stderr_contains: 'falta el terminador Magic2'
+  - run:
+      run: ["${repo}/build/release/smg", archive, inspect-magic2, "${repo}/e2e/datos/magic2/mtt1.magic2", --length, '334']
+      expect_exit: 44
+      expect_stderr_contains: 'bloque Magic2 truncado'

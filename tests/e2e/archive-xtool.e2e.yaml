@@ -1,0 +1,47 @@
+schema_version: 2
+id: archive-xtool
+adapter: cli
+timeout_ms: 30000
+covers:
+  - src/**
+  - src/**
+  - src/**
+  - e2e/datos/xtool/**
+steps:
+  - run:
+      run: ["${repo}/build/release/smg", archive, decode-xtool, "${repo}/e2e/datos/xtool/streams.xtl", --output, decoded, --size, '1513', --jobs, '2']
+      expect_contains: 'XTool decodificado: 1513 bytes'
+  - run:
+      run: [cmp, decoded, "${repo}/e2e/datos/xtool/streams.ref"]
+  - run:
+      run:
+        - python3
+        - -c
+        - |
+          from pathlib import Path
+          import struct
+          import sys
+
+          data = bytearray(Path(sys.argv[1]).read_bytes())
+          Path('truncated.xtl').write_bytes(data[:-1])
+          # The first of the two records carries a Zstd patch.
+          expanded, = struct.unpack_from('<I', data, 38 + 5)
+          end = 38 + 2 * 18 + expanded
+          patch_size, = struct.unpack_from('<I', data, end - 4)
+          data[end - 4 - patch_size] ^= 1
+          Path('damaged-patch.xtl').write_bytes(data)
+        - ${repo}/e2e/datos/xtool/streams.xtl
+  - run:
+      run: ["${repo}/build/release/smg", archive, decode-xtool, damaged-patch.xtl, --output, failed-patch, --size, '1513']
+      expect_exit: 44
+      expect_stderr_contains: 'no se pudo decodificar XTool'
+  - run:
+      run: ["${repo}/build/release/smg", archive, decode-xtool, truncated.xtl, --output, truncated, --size, '1513']
+      expect_exit: 44
+      expect_stderr_contains: 'no se pudo decodificar XTool'
+  - run:
+      run: ["${repo}/build/release/smg", archive, decode-xtool, "${repo}/e2e/datos/xtool/streams.xtl", --output, wrong-size, --size, '1512']
+      expect_exit: 44
+      expect_stderr_contains: 'XTool excede el tamaño esperado'
+  - run:
+      run: [sh, -c, 'test ! -e truncated && test ! -e wrong-size && test ! -e failed-patch']

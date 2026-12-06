@@ -1,0 +1,39 @@
+schema_version: 2
+id: inspect-md5
+adapter: cli
+timeout_ms: 30000
+covers:
+  - src/**
+  - src/**
+steps:
+  - run:
+      run:
+        - python3
+        - -c
+        - |
+          from hashlib import md5
+          from pathlib import Path
+          from shutil import copyfile
+          import sys
+
+          copyfile(sys.argv[1], "setup.exe")
+          manifest = Path("MD5/fitgirl-bins.md5")
+          manifest.parent.mkdir()
+          entries = []
+          for i in range(1, 5):
+              name = f"fg-{i:02}.bin"
+              data = bytes([i]) * (i << 20)
+              Path(name).write_bytes(data)
+              entries.append(f"{md5(data).hexdigest()} *../{name}")
+          entries.append("0" * 32 + " *../fg-optional-audio.bin")
+          manifest.write_text("\n".join(entries) + "\n")
+        - ${repo}/e2e/datos/inno-native/setup.exe
+  - run:
+      run: ["${repo}/build/release/smg", inspect, setup.exe, --verify, --json]
+      expect_contains: optional_missing
+  - run:
+      run: [truncate, -s, '1', fg-04.bin]
+  - run:
+      run: ["${repo}/build/release/smg", inspect, setup.exe, --verify]
+      expect_exit: 42
+      expect_stderr_contains: 'MD5 no coincide: fg-04.bin'

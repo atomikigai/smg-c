@@ -1,0 +1,37 @@
+schema_version: 2
+id: gui-gpui
+adapter: cli
+timeout_ms: 60000
+covers:
+  - gui/**
+  - Makefile
+cli:
+  env:
+    XDG_DATA_HOME: ${work}/store
+    HOME: ${work}/home
+steps:
+  - run:
+      run: [mkdir, -p, "${work}/store", "${work}/home"]
+  - run:
+      run: ["${repo}/build/release/smg-gui", --help]
+      expect_contains: 'smg-gui --settings <game-id>'
+  - run:
+      run: ["${repo}/build/asan/test_gui"]
+      expect_contains: '42/42 expectations held'
+  - run:
+      run: ["${repo}/build/release/test_gui"]
+      expect_contains: '42/42 expectations held'
+  - run:
+      run:
+        - bash
+        - -c
+        - |
+          set -euo pipefail
+          xvfb-run -a -s "-screen 0 900x800x24" bash -c '
+            "$1/build/release/smg-gui" "$1/e2e/datos/inno-native/setup.exe" &
+            pid=$!
+            sleep 1.2
+            kill -0 "$pid"
+            kill -TERM "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+          ' _ "${repo}"
