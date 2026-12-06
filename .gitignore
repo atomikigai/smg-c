@@ -6,3 +6,5 @@ build/
 *.gcda
 *.gcno
 /tmp/
+__pycache__/
+*.pyc
