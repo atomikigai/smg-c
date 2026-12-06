@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#24242A"/>
+      <stop offset="100%" stop-color="#111114"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#52525E"/>
+      <stop offset="100%" stop-color="#2B2B33"/>
+    </linearGradient>
+    <linearGradient id="shieldFill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2B2B33"/>
+      <stop offset="100%" stop-color="#16161B"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="28%" r="60%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ink" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#C8C8D0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Squircle container -->
+  <rect x="14" y="14" width="228" height="228" rx="52" fill="url(#bg)" stroke="url(#rim)" stroke-width="4"/>
+
+  <!-- Soft radial sheen inside container -->
+  <rect x="16" y="16" width="224" height="224" rx="50" fill="url(#glow)"/>
+
+  <!-- Geometric shield ("Secure") -->
+  <path d="M 128 50
+           L 192 74
+           C 195 75.2 197 78 197 81.2
+           V 126
+           C 197 166 168.5 193.5 131.5 206.8
+           C 129.2 207.6 126.8 207.6 124.5 206.8
+           C 87.5 193.5 59 166 59 126
+           V 81.2
+           C 59 78 61 75.2 64 74
+           Z"
+        fill="url(#shieldFill)" stroke="url(#ink)" stroke-width="11" stroke-linejoin="round"/>
+
+  <!-- Optically centered Play glyph ("Games") -->
+  <path d="M 111 98
+           C 111 93.8 115.6 91.2 119.2 93.4
+           L 160.5 119.4
+           C 163.8 121.5 163.8 126.5 160.5 128.6
+           L 119.2 154.6
+           C 115.6 156.8 111 154.2 111 150
+           Z"
+        fill="url(#ink)"/>
+</svg>

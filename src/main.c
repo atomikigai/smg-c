@@ -35,6 +35,7 @@ static void print_help(void) {
          "  pad-check      Comprueba qué mandos vería un juego dentro de su caja (XInput)\n"
          "  box-check      Comprueba desde dentro qué puede ver la caja de un juego\n"
          "  library        Carpeta donde se instalan los juegos (set / show)\n"
+         "  catalog        Lista los juegos registrados y la biblioteca por defecto [--json]\n"
          "  scan           Analiza un instalador sin ejecutarlo: descompila Inno, ClamAV y YARA\n"
          "  rules          Gestiona las reglas YARA usadas por scan (update / status)\n"
          "  inspect        Inspecciona un instalador sin ejecutarlo\n"
@@ -117,6 +118,8 @@ int main(int argc, char **argv) {
         }
     } else if (strcmp(cmd, "library") == 0) {
         err = smg_library_cli(sub_argc, sub_argv);
+    } else if (strcmp(cmd, "catalog") == 0) {
+        err = smg_catalog_cli(sub_argc, sub_argv);
     } else if (strcmp(cmd, "scan") == 0) {
         err = smg_scan_cli(sub_argc, sub_argv);
     } else if (strcmp(cmd, "rules") == 0) {

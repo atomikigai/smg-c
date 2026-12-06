@@ -55,7 +55,7 @@ steps:
       run: ["${repo}/build/asan/smg", prefix, list]
   - run:
       run: ["${repo}/build/asan/smg", integrate]
-      expect_contains: 'Instalar con secure-my-games'
+      expect_contains: 'Instalar con SMG'
   - run:
       run: ["${repo}/build/asan/smg", integrate, --remove]
       expect_contains: 'Integración retirada'

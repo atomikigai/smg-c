@@ -36,18 +36,22 @@ smg_err_t smg_integrate_cli(bool remove) {
     if (!data) return err;
 
     char *nemo_p = smg_path_join(data, "nemo/actions/smg-instalar.nemo_action");
-    char *open_p = smg_path_join(data, "applications/smg-instalador.desktop");
+    char *app_p  = smg_path_join(data, "applications/smg-catalogo.desktop");
+    char *old_p  = smg_path_join(data, "applications/smg-instalador.desktop");
     char *kde_p  = smg_path_join(data, "kio/servicemenus/smg-instalar.desktop");
     char *app_d  = smg_path_join(data, "applications");
 
     if (remove) {
         unlink(nemo_p);
-        unlink(open_p);
+        unlink(app_p);
+        unlink(old_p);
         unlink(kde_p);
         const char *upd[] = { "update-desktop-database", app_d, NULL };
         (void)smg_proc_ok(upd, 5000);
+        const char *kbc[] = { "kbuildsycoca6", "--noincremental", NULL };
+        (void)smg_proc_ok(kbc, 5000);
         puts("Integración retirada del menú contextual");
-        free(nemo_p); free(open_p); free(kde_p); free(app_d); free(data);
+        free(nemo_p); free(app_p); free(old_p); free(kde_p); free(app_d); free(data);
         return SMG_OK;
     }
 
@@ -90,34 +94,35 @@ smg_err_t smg_integrate_cli(bool remove) {
         }
     }
 
-    if (!packaged && strstr(smg_path, "/target/")) {
-        fprintf(stderr, "smg: aviso: se usará %s; instala smg (cargo install --path . --root ~/.local) para que no se rompa\n", smg_path);
+    if (!packaged && strstr(smg_path, "/build/")) {
+        fprintf(stderr, "smg: aviso: se usará %s; ejecuta 'make install' para instalar en ~/.local/bin\n", smg_path);
     }
 
     char *nemo_exec = escape_nemo_spaces(program);
     char *nemo_txt = smg_asprintf(
         "[Nemo Action]\n"
-        "Name=Instalar con secure-my-games\n"
+        "Name=Instalar con SMG\n"
         "Comment=Analiza el instalador y lo instala aislado (sin red, sin acceso a tu HOME)\n"
         "Exec=%s%s %%F\n"
-        "Icon-Name=applications-games\n"
+        "Icon-Name=smg-catalogo\n"
         "Selection=s\n"
         "Extensions=exe;\n"
         "Quote=double\n", nemo_exec, args);
     free(nemo_exec);
 
-    char *open_txt = smg_asprintf(
+    char *app_txt = smg_asprintf(
         "[Desktop Entry]\n"
         "Type=Application\n"
         "Version=1.0\n"
-        "Name=Instalar juego (secure-my-games)\n"
-        "GenericName=Instalador seguro de juegos\n"
-        "Comment=Analiza un instalador de Windows y lo instala aislado, sin red\n"
+        "Name=SMG\n"
+        "GenericName=Secure My Games\n"
+        "Comment=Catálogo e instalador aislado de juegos Windows en Linux\n"
         "Exec=\"%s\"%s %%f\n"
-        "Icon=applications-games\n"
+        "Icon=smg-catalogo\n"
         "Terminal=false\n"
+        "StartupWMClass=smg-catalogo\n"
         "MimeType=application/vnd.microsoft.portable-executable;application/x-ms-dos-executable;application/x-msdownload;application/x-dosexec;\n"
-        "Categories=Game;\n", program, args);
+        "Categories=Game;Utility;\n", program, args);
 
     char *kde_txt = smg_asprintf(
         "[Desktop Entry]\n"
@@ -126,25 +131,30 @@ smg_err_t smg_integrate_cli(bool remove) {
         "Actions=smgInstall;\n"
         "X-KDE-Priority=TopLevel\n\n"
         "[Desktop Action smgInstall]\n"
-        "Name=Instalar con secure-my-games\n"
-        "Icon=applications-games\n"
+        "Name=Instalar con SMG\n"
+        "Icon=smg-catalogo\n"
         "Exec=\"%s\"%s %%f\n", program, args);
 
+    /* Remove legacy duplicate desktop entry if present */
+    unlink(old_p);
+
     err = smg_atomic_write(nemo_p, nemo_txt, strlen(nemo_txt), 0644);
-    if (smg_is_ok(err)) err = smg_atomic_write(open_p, open_txt, strlen(open_txt), 0644);
+    if (smg_is_ok(err)) err = smg_atomic_write(app_p, app_txt, strlen(app_txt), 0644);
     if (smg_is_ok(err)) err = smg_atomic_write(kde_p, kde_txt, strlen(kde_txt), 0755);
 
     if (smg_is_ok(err)) {
         const char *upd[] = { "update-desktop-database", app_d, NULL };
         (void)smg_proc_ok(upd, 5000);
+        const char *kbc[] = { "kbuildsycoca6", "--noincremental", NULL };
+        (void)smg_proc_ok(kbc, 5000);
         printf("Se abrirá en: %s\n", label);
-        puts("Clic derecho en un .exe → «Instalar con secure-my-games» (y en «Abrir con»)");
-        printf("  %s\n  %s\n  %s\n", nemo_p, open_p, kde_p);
+        puts("Clic derecho en un .exe → «Instalar con SMG» (y en «Abrir con»)");
+        printf("  %s\n  %s\n  %s\n", nemo_p, app_p, kde_p);
     }
 
-    free(nemo_txt); free(open_txt); free(kde_txt);
+    free(nemo_txt); free(app_txt); free(kde_txt);
     free(program); free(smg_path);
-    free(nemo_p); free(open_p); free(kde_p); free(app_d); free(data);
+    free(nemo_p); free(app_p); free(old_p); free(kde_p); free(app_d); free(data);
     return err;
 }
 

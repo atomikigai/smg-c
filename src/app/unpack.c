@@ -129,6 +129,91 @@ static char *subst_inno_vars(const char *val, const char *folder_name) {
     return smg_buf_detach_cstr(&b);
 }
 
+static char *get_ini_key(const char *ini_path, const char *section, const char *key) {
+    smg_buf_t orig;
+    smg_err_t err = smg_read_file_cap(ini_path, 4ULL << 20, &orig);
+    if (!smg_is_ok(err)) {
+        smg_err_free(&err);
+        return NULL;
+    }
+
+    char *sec_hdr = smg_asprintf("[%s]", section);
+    char *found = NULL;
+    bool in_sec = false;
+
+    const char *p = orig.data ? (const char *)orig.data : "";
+    while (*p && !found) {
+        const char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        while (len > 0 && p[len - 1] == '\r') len--;
+        char *ln = smg_strndup(p, len);
+        char *tr = smg_str_trim_dup(ln);
+
+        if (tr[0] == '[') {
+            in_sec = smg_str_eq_ci(tr, sec_hdr);
+        } else if (in_sec) {
+            const char *eq = strchr(tr, '=');
+            if (eq) {
+                char *k = smg_strndup(tr, (size_t)(eq - tr));
+                char *kt = smg_str_trim_dup(k);
+                free(k);
+                if (smg_str_eq_ci(kt, key)) {
+                    found = smg_str_trim_dup(eq + 1);
+                }
+                free(kt);
+            }
+        }
+        free(tr);
+        free(ln);
+        if (!nl) break;
+        p = nl + 1;
+    }
+
+    free(sec_hdr);
+    smg_buf_free(&orig);
+    return found;
+}
+
+static bool has_inno_var(const char *s) {
+    return smg_str_contains_ci(s, "{app}") ||
+           smg_str_contains_ci(s, "{tmp}") ||
+           smg_str_contains_ci(s, "{src}");
+}
+
+/* Preserve codec subdirectory prefix (e.g. "xt3a\\xtool.exe") if a SetIniString
+ * override from a repack's low-RAM branch accidentally drops it to "xtool.exe". */
+static char *preserve_exe_subdir(const char *existing_cmd, const char *new_cmd) {
+    if (!existing_cmd || !new_cmd) return NULL;
+    while (*existing_cmd == ' ' || *existing_cmd == '\t') existing_cmd++;
+    while (*new_cmd == ' ' || *new_cmd == '\t') new_cmd++;
+
+    const char *e_end = existing_cmd;
+    while (*e_end && *e_end != ' ' && *e_end != '\t') e_end++;
+    const char *n_end = new_cmd;
+    while (*n_end && *n_end != ' ' && *n_end != '\t') n_end++;
+
+    size_t elen = (size_t)(e_end - existing_cmd);
+    size_t nlen = (size_t)(n_end - new_cmd);
+    if (elen == 0 || nlen == 0) return NULL;
+
+    char *old_exe = smg_strndup(existing_cmd, elen);
+    char *new_exe = smg_strndup(new_cmd, nlen);
+    char *res = NULL;
+
+    const char *sep_old = strrchr(old_exe, '\\');
+    const char *fsep_old = strrchr(old_exe, '/');
+    if (fsep_old && (!sep_old || fsep_old > sep_old)) sep_old = fsep_old;
+
+    if (sep_old && !strchr(new_exe, '\\') && !strchr(new_exe, '/')) {
+        if (smg_str_eq_ci(sep_old + 1, new_exe)) {
+            res = smg_asprintf("%s%s", old_exe, n_end);
+        }
+    }
+    free(old_exe);
+    free(new_exe);
+    return res;
+}
+
 static void set_ini_key(const char *ini_path, const char *section, const char *key,
                         const char *value, bool only_if_section_exists) {
     smg_buf_t orig;
@@ -313,7 +398,31 @@ smg_err_t smg_unpack_prepare(const char *setup_path,
             if (!safe_rel_subpath(iw->file + 6, true, &rel)) continue;
             char *ini_p = smg_path_join(tools_dir, rel);
             char *val = subst_inno_vars(iw->value, folder);
-            set_ini_key(ini_p, iw->section, iw->key, val, false);
+
+            /* FitGirl scripts put low-RAM unpackcmd overrides inside an if-branch
+             * that static bytecode extraction collects unconditionally. In normal
+             * mode keep the full-RAM unpackcmd already shipped in arc.ini; even in
+             * low-RAM mode preserve codec subdirs like "xt3a\\xtool.exe". */
+            bool skip = false;
+            if (smg_str_eq_ci(rel, "arc.ini") && smg_str_eq_ci(iw->key, "unpackcmd")) {
+                char *existing = get_ini_key(ini_p, iw->section, iw->key);
+                if (existing && *existing) {
+                    if (!low_ram && !has_inno_var(existing)) {
+                        skip = true;
+                    } else {
+                        char *fixed = preserve_exe_subdir(existing, val);
+                        if (fixed) {
+                            free(val);
+                            val = fixed;
+                        }
+                    }
+                }
+                free(existing);
+            }
+
+            if (!skip) {
+                set_ini_key(ini_p, iw->section, iw->key, val, false);
+            }
             free(val); free(ini_p); free(rel);
         }
     }
@@ -322,7 +431,8 @@ smg_err_t smg_unpack_prepare(const char *setup_path,
     return SMG_OK;
 }
 
-static void tune_arc_ini_xtool(const char *tools_dir, size_t fallback_threads, bool enable_bridge) {
+static void tune_arc_ini_xtool(const char *tools_dir, size_t fallback_threads,
+                               uint64_t worker_ram_bytes, bool enable_bridge) {
     char *arc_ini = smg_path_join(tools_dir, "arc.ini");
     if (!arc_ini || !smg_path_is_file(arc_ini)) { free(arc_ini); return; }
 
@@ -334,8 +444,15 @@ static void tune_arc_ini_xtool(const char *tools_dir, size_t fallback_threads, b
 
     smg_buf_t out;
     smg_buf_init(&out);
-    char repl[32];
-    snprintf(repl, sizeof(repl), "-t%zu", fallback_threads > 0 ? fallback_threads : 1);
+    size_t eff_thr = fallback_threads > 0 ? fallback_threads : 1;
+    char repl[32], thr_num[32];
+    snprintf(repl, sizeof(repl), "-t%zu", eff_thr);
+    snprintf(thr_num, sizeof(thr_num), "%zu", eff_thr);
+    uint64_t max_ext_gb = 0;
+    if (worker_ram_bytes > 0) {
+        max_ext_gb = (worker_ram_bytes / 3ULL) >> 30;
+        if (max_ext_gb < 1) max_ext_gb = 1;
+    }
     bool use_bridge = enable_bridge && smg_xtool_bridge_exe_size() > 0;
     bool changed = false;
 
@@ -346,15 +463,39 @@ static void tune_arc_ini_xtool(const char *tools_dir, size_t fallback_threads, b
         while (len > 0 && p[len - 1] == '\r') len--;
         char *ln = smg_strndup(p, len);
 
-        /* Replace -t100p with -t<fallback_threads> on this line */
+        /* Tune -t100p, fgrplc thread placeholders, and excessive -m<N>g caps */
         smg_buf_t lbuf;
         smg_buf_init(&lbuf);
         const char *q = ln;
         while (*q) {
-            if (fallback_threads > 0 && strncmp(q, "-t100p", 6) == 0) {
+            bool at_tok = (q == ln || q[-1] == ' ' || q[-1] == '\t' || q[-1] == '=');
+            if (fallback_threads > 0 && strncmp(q, "-t100p", 6) == 0 &&
+                (q[6] == '\0' || q[6] == ' ' || q[6] == '\t')) {
                 smg_buf_append_str(&lbuf, repl);
                 q += 6;
                 changed = true;
+            } else if (at_tok && fallback_threads > 0 && strncmp(q, "fgrplc", 6) == 0 &&
+                       (q[6] == '\0' || q[6] == ' ' || q[6] == '\t')) {
+                smg_buf_append_str(&lbuf, thr_num);
+                q += 6;
+                changed = true;
+            } else if (at_tok && max_ext_gb > 0 && q[0] == '-' && (q[1] == 'm' || q[1] == 'M') &&
+                       isdigit((unsigned char)q[2])) {
+                const char *d = q + 2;
+                uint64_t gb = 0;
+                while (isdigit((unsigned char)*d)) {
+                    if (gb < 1000000u) gb = gb * 10u + (uint64_t)((unsigned char)*d - (unsigned char)'0');
+                    d++;
+                }
+                if ((*d == 'g' || *d == 'G') &&
+                    (d[1] == '\0' || d[1] == ' ' || d[1] == '\t') &&
+                    gb > max_ext_gb) {
+                    smg_buf_appendf(&lbuf, "-m%llug", (unsigned long long)max_ext_gb);
+                    q = d + 1;
+                    changed = true;
+                } else {
+                    smg_buf_append_ch(&lbuf, *q++);
+                }
             } else {
                 smg_buf_append_ch(&lbuf, *q++);
             }
@@ -840,7 +981,7 @@ static void *unpack_worker_fn(void *arg) {
     uint64_t w_ram = (wid < 16 && p->worker_ram[wid] > 0) ? p->worker_ram[wid] : p->worker_bytes;
     size_t w_xtl = (wid < 16 && p->worker_xtl_threads[wid] > 0) ? p->worker_xtl_threads[wid] : p->threads_per_worker;
     smg_unpack_tune_cls(wtools, w_ram, win_tmp, p->threads_per_worker);
-    tune_arc_ini_xtool(wtools, p->threads_per_worker, true);
+    tune_arc_ini_xtool(wtools, p->threads_per_worker, w_ram, true);
 
     xtl_bridge_srv_t bridge;
     xtl_bridge_start(&bridge, wtools, w_xtl, wid);
@@ -894,7 +1035,7 @@ static void *unpack_worker_fn(void *arg) {
             .gpu = false,
             .audio = false,
             .display = { .kind = SMG_DISP_NONE, .num = 0 },
-            .memory_limit = p->memory_limit,
+            .memory_limit = (p->pool && w_ram > 0) ? w_ram : p->memory_limit,
             .env = envs,
             .env_count = 2,
         };

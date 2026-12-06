@@ -30,5 +30,6 @@ smg_err_t smg_install_execute(const smg_install_opts_t *opts);
 smg_err_t smg_install_cli(int argc, char **argv);
 smg_err_t smg_plan_cli(const char *setup_path);
 smg_err_t smg_library_cli(int argc, char **argv);
+smg_err_t smg_catalog_cli(int argc, char **argv);
 
 #endif /* SMG_INSTALL_H */

@@ -106,6 +106,217 @@ smg_err_t smg_library_cli(int argc, char **argv) {
     return smg_err_new(2, "subcomando library desconocido: %s", argv[0]);
 }
 
+typedef struct {
+    char    *id;
+    char    *name;
+    char    *status;
+    char    *destination;
+    char    *setup;
+    char    *executable;
+    char    *runtime;
+    char    *game_dir;
+    char    *icon;
+    char    *cover;
+    uint64_t updated_at_unix_ms;
+    uint64_t verified_files;
+    bool     setup_exists;
+    bool     dest_exists;
+} catalog_entry_t;
+
+static void catalog_entry_free(catalog_entry_t *e) {
+    if (!e) return;
+    free(e->id);
+    free(e->name);
+    free(e->status);
+    free(e->destination);
+    free(e->setup);
+    free(e->executable);
+    free(e->runtime);
+    free(e->game_dir);
+    free(e->icon);
+    free(e->cover);
+}
+
+static int catalog_cmp(const void *a, const void *b) {
+    const catalog_entry_t *ea = (const catalog_entry_t *)a;
+    const catalog_entry_t *eb = (const catalog_entry_t *)b;
+    int ia = (ea->status && strcmp(ea->status, "installed") == 0) ? 0 : 1;
+    int ib = (eb->status && strcmp(eb->status, "installed") == 0) ? 0 : 1;
+    if (ia != ib) return ia - ib;
+    if (ea->updated_at_unix_ms != eb->updated_at_unix_ms) {
+        return (eb->updated_at_unix_ms > ea->updated_at_unix_ms) ? 1 : -1;
+    }
+    return strcmp(ea->name ? ea->name : "", eb->name ? eb->name : "");
+}
+
+smg_err_t smg_catalog_cli(int argc, char **argv) {
+    bool json = false;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--json") == 0) json = true;
+        else return smg_err_new(2, "uso: smg catalog [--json]");
+    }
+
+    char *root = NULL;
+    smg_err_t err = smg_data_root(&root);
+    if (!smg_is_ok(err)) return err;
+
+    char *lib = read_library_dir(root);
+    bool lib_configured = (lib != NULL);
+    if (!lib) {
+        const char *home = getenv("HOME");
+        if (home && home[0] == '/') lib = smg_path_join(home, "Juegos");
+    }
+    uint64_t free_bytes = 0;
+    bool has_free = lib && smg_available_space(lib, &free_bytes);
+
+    catalog_entry_t *entries = NULL;
+    size_t count = 0;
+    char *groot = smg_path_join(root, "games");
+    DIR *d = groot ? opendir(groot) : NULL;
+    if (d) {
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (de->d_name[0] == '.') continue;
+            char *gdir = smg_path_join(groot, de->d_name);
+            char *gjson = smg_path_join(gdir, "game.json");
+            if (smg_path_is_file(gjson)) {
+                yyjson_doc *gd = NULL;
+                smg_err_t ge = smg_json_read_file(gjson, &gd);
+                if (smg_is_ok(ge)) {
+                    yyjson_val *r = yyjson_doc_get_root(gd);
+                    yyjson_val *inst = yyjson_obj_get(r, "installation");
+                    const char *id = smg_json_get_str(r, "id");
+                    if (!id || !*id) id = de->d_name;
+                    const char *st = smg_json_get_str(r, "status");
+                    const char *app_name = (inst && yyjson_is_obj(inst)) ? smg_json_get_str(inst, "app_name") : NULL;
+                    const char *dest = (inst && yyjson_is_obj(inst)) ? smg_json_get_str(inst, "destination") : NULL;
+                    const char *setup = (inst && yyjson_is_obj(inst)) ? smg_json_get_str(inst, "setup") : NULL;
+                    const char *exe = (inst && yyjson_is_obj(inst)) ? smg_json_get_str(inst, "executable") : NULL;
+                    const char *rt = smg_json_get_str(r, "runtime");
+                    const char *sha = (inst && yyjson_is_obj(inst)) ? smg_json_get_str(inst, "setup_sha256") : NULL;
+                    uint64_t upd = smg_json_get_u64(r, "updated_at_unix_ms", 0);
+                    uint64_t ver_files = (inst && yyjson_is_obj(inst)) ? smg_json_get_u64(inst, "installed_files_verified", 0) : 0;
+
+                    char *icon = smg_path_join(gdir, "icon.png");
+                    if (!smg_path_is_file(icon)) {
+                        free(icon);
+                        icon = NULL;
+                        if (sha && *sha) {
+                            char *sc_ico = smg_asprintf("%s/scans/%s/icon.png", root, sha);
+                            if (smg_path_is_file(sc_ico)) {
+                                icon = sc_ico;
+                            } else {
+                                free(sc_ico);
+                            }
+                        }
+                    }
+
+                    char *cover = smg_path_join(gdir, "cover.jpg");
+                    if (!smg_path_is_file(cover)) {
+                        free(cover);
+                        cover = smg_path_join(gdir, "cover.png");
+                        if (!smg_path_is_file(cover)) {
+                            free(cover);
+                            cover = NULL;
+                        }
+                    }
+
+                    catalog_entry_t *ne = realloc(entries, (count + 1) * sizeof(*ne));
+                    if (ne) {
+                        entries = ne;
+                        entries[count++] = (catalog_entry_t){
+                            .id = smg_strdup(id),
+                            .name = smg_strdup((app_name && *app_name) ? app_name : id),
+                            .status = smg_strdup((st && *st) ? st : "created"),
+                            .destination = dest ? smg_strdup(dest) : NULL,
+                            .setup = setup ? smg_strdup(setup) : NULL,
+                            .executable = exe ? smg_strdup(exe) : NULL,
+                            .runtime = rt ? smg_strdup(rt) : NULL,
+                            .game_dir = smg_strdup(gdir),
+                            .icon = icon,
+                            .cover = cover,
+                            .updated_at_unix_ms = upd,
+                            .verified_files = ver_files,
+                            .setup_exists = (setup && smg_path_is_file(setup)),
+                            .dest_exists = (dest && smg_path_is_dir(dest)),
+                        };
+                    } else {
+                        free(icon);
+                        free(cover);
+                    }
+                    yyjson_doc_free(gd);
+                } else {
+                    smg_err_free(&ge);
+                }
+            }
+            free(gjson);
+            free(gdir);
+        }
+        closedir(d);
+    }
+    free(groot);
+
+    if (count > 1) qsort(entries, count, sizeof(*entries), catalog_cmp);
+
+    if (json) {
+        yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+        yyjson_mut_val *o = yyjson_mut_obj(doc);
+        yyjson_mut_doc_set_root(doc, o);
+        if (lib) yyjson_mut_obj_add_str(doc, o, "library", lib);
+        else yyjson_mut_obj_add_null(doc, o, "library");
+        yyjson_mut_obj_add_bool(doc, o, "library_configured", lib_configured);
+        if (has_free) yyjson_mut_obj_add_uint(doc, o, "library_free_bytes", free_bytes);
+        else yyjson_mut_obj_add_null(doc, o, "library_free_bytes");
+
+        yyjson_mut_val *garr = yyjson_mut_arr(doc);
+        for (size_t i = 0; i < count; i++) {
+            yyjson_mut_val *go = yyjson_mut_obj(doc);
+            yyjson_mut_obj_add_str(doc, go, "id", entries[i].id);
+            yyjson_mut_obj_add_str(doc, go, "name", entries[i].name);
+            yyjson_mut_obj_add_str(doc, go, "status", entries[i].status);
+            if (entries[i].destination) yyjson_mut_obj_add_str(doc, go, "destination", entries[i].destination);
+            else yyjson_mut_obj_add_null(doc, go, "destination");
+            if (entries[i].setup) yyjson_mut_obj_add_str(doc, go, "setup", entries[i].setup);
+            else yyjson_mut_obj_add_null(doc, go, "setup");
+            if (entries[i].executable) yyjson_mut_obj_add_str(doc, go, "executable", entries[i].executable);
+            else yyjson_mut_obj_add_null(doc, go, "executable");
+            if (entries[i].runtime) yyjson_mut_obj_add_str(doc, go, "runtime", entries[i].runtime);
+            else yyjson_mut_obj_add_null(doc, go, "runtime");
+            if (entries[i].game_dir) yyjson_mut_obj_add_str(doc, go, "game_dir", entries[i].game_dir);
+            else yyjson_mut_obj_add_null(doc, go, "game_dir");
+            if (entries[i].icon) yyjson_mut_obj_add_str(doc, go, "icon", entries[i].icon);
+            else yyjson_mut_obj_add_null(doc, go, "icon");
+            if (entries[i].cover) yyjson_mut_obj_add_str(doc, go, "cover", entries[i].cover);
+            else yyjson_mut_obj_add_null(doc, go, "cover");
+            yyjson_mut_obj_add_uint(doc, go, "updated_at_unix_ms", entries[i].updated_at_unix_ms);
+            yyjson_mut_obj_add_uint(doc, go, "verified_files", entries[i].verified_files);
+            yyjson_mut_obj_add_bool(doc, go, "setup_exists", entries[i].setup_exists);
+            yyjson_mut_obj_add_bool(doc, go, "dest_exists", entries[i].dest_exists);
+            yyjson_mut_arr_append(garr, go);
+        }
+        yyjson_mut_obj_add_val(doc, o, "games", garr);
+
+        char *s = yyjson_mut_write(doc, YYJSON_WRITE_PRETTY_TWO_SPACES, NULL);
+        if (s) { puts(s); free(s); }
+        yyjson_mut_doc_free(doc);
+    } else {
+        printf("Biblioteca (%s): %s\n",
+               lib_configured ? "configurada" : "por defecto",
+               lib ? lib : "(sin configurar)");
+        for (size_t i = 0; i < count; i++) {
+            printf("  %-28s  %-14s  %s\n",
+                   entries[i].name, entries[i].status,
+                   entries[i].destination ? entries[i].destination : "");
+        }
+    }
+
+    for (size_t i = 0; i < count; i++) catalog_entry_free(&entries[i]);
+    free(entries);
+    free(lib);
+    free(root);
+    return SMG_OK;
+}
+
 smg_err_t smg_plan_cli(const char *setup_path) {
     char *canon = smg_canonicalize(setup_path);
     if (!canon) return smg_err_io("resolver instalador", setup_path, errno);

@@ -96,8 +96,8 @@ ifeq ($(PROFILE),asan)
 else
   GPUI_LIB := $(GPUI_LIB_RELEASE)
 endif
-GUI_PKG_CFLAGS := $(shell pkg-config --cflags yyjson freetype2 fontconfig wayland-client wayland-cursor wayland-egl xkbcommon egl glesv2 x11 libpng)
-GUI_PKG_LIBS   := $(shell pkg-config --libs yyjson freetype2 fontconfig wayland-client wayland-cursor wayland-egl xkbcommon egl glesv2 x11 libpng)
+GUI_PKG_CFLAGS := $(shell pkg-config --cflags yyjson freetype2 fontconfig wayland-client wayland-cursor wayland-egl xkbcommon egl glesv2 x11 libpng libjpeg)
+GUI_PKG_LIBS   := $(shell pkg-config --libs yyjson freetype2 fontconfig wayland-client wayland-cursor wayland-egl xkbcommon egl glesv2 x11 libpng libjpeg)
 GUI_CFLAGS     := -std=c17 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Igui/src -I$(GPUI_C_DIR)/include $(GUI_PKG_CFLAGS) $(WARN_FLAGS) $(OPT_FLAGS)
 GUI_LDFLAGS    := -pthread -Wl,-z,noexecstack -Wl,-z,relro -Wl,-z,now $(GUI_PKG_LIBS) -lm $(LINK_EXTRA)
 
@@ -108,7 +108,7 @@ GUI_TEST_OBJ  := $(BUILD_DIR)/$(PROFILE)/gui/tests/test_gui.o
 GUI_BIN       := $(BUILD_DIR)/$(PROFILE)/smg-gui
 GUI_TEST_BIN  := $(BUILD_DIR)/$(PROFILE)/test_gui
 
-.PHONY: all gui test-gui release asan tsan debug clang pgo clean check-hardening
+.PHONY: all gui test-gui release asan tsan debug clang pgo install uninstall clean check-hardening
 
 all: $(BIN) $(GUI_BIN)
 	@ln -sf $(PROFILE)/smg $(BUILD_DIR)/smg
@@ -186,7 +186,7 @@ $(GDEFLATE_LIB): $(GDEFLATE_OBJS)
 	@mkdir -p $(dir $@)
 	$(AR) rcs $@ $^
 
-$(BUILD_DIR)/$(PROFILE)/gui/%.o: gui/%.c
+$(BUILD_DIR)/$(PROFILE)/gui/%.o: gui/%.c gui/src/gui_state.h gui/src/gui_views.h
 	@mkdir -p $(dir $@)
 	$(CC) $(GUI_CFLAGS) -c $< -o $@
 
@@ -219,6 +219,45 @@ check-hardening: $(BIN) $(GUI_BIN)
 	@readelf -lW $(BIN) | grep -E "GNU_STACK|GNU_RELRO|Type:" || true
 	@echo "=== smg-gui ==="
 	@readelf -lW $(GUI_BIN) | grep -E "GNU_STACK|GNU_RELRO|Type:" || true
+
+PREFIX ?= $(HOME)/.local
+ICON_DIR := $(PREFIX)/share/icons/hicolor
+
+install:
+	@$(MAKE) PROFILE=release all
+	@install -d "$(PREFIX)/bin"
+	@install -m 0755 $(BUILD_DIR)/release/smg "$(PREFIX)/bin/smg"
+	@install -m 0755 $(BUILD_DIR)/release/smg-gui "$(PREFIX)/bin/smg-gui"
+	@install -d "$(ICON_DIR)/scalable/apps" "$(ICON_DIR)/256x256/apps" \
+	            "$(ICON_DIR)/128x128/apps" "$(ICON_DIR)/64x64/apps" "$(ICON_DIR)/48x48/apps"
+	@install -m 0644 gui/assets/smg-logo.svg "$(ICON_DIR)/scalable/apps/smg-catalogo.svg"
+	@if command -v rsvg-convert >/dev/null 2>&1; then \
+		rsvg-convert -w 256 -h 256 gui/assets/smg-logo.svg -o "$(ICON_DIR)/256x256/apps/smg-catalogo.png"; \
+		rsvg-convert -w 128 -h 128 gui/assets/smg-logo.svg -o "$(ICON_DIR)/128x128/apps/smg-catalogo.png"; \
+		rsvg-convert -w 64  -h 64  gui/assets/smg-logo.svg -o "$(ICON_DIR)/64x64/apps/smg-catalogo.png"; \
+		rsvg-convert -w 48  -h 48  gui/assets/smg-logo.svg -o "$(ICON_DIR)/48x48/apps/smg-catalogo.png"; \
+	elif [ -f gui/assets/smg-logo.png ]; then \
+		install -m 0644 gui/assets/smg-logo.png "$(ICON_DIR)/256x256/apps/smg-catalogo.png"; \
+	fi
+	@"$(PREFIX)/bin/smg" integrate
+	@gtk-update-icon-cache -f -t "$(ICON_DIR)" 2>/dev/null || true
+	@update-desktop-database "$(PREFIX)/share/applications" 2>/dev/null || true
+	@kbuildsycoca6 --noincremental 2>/dev/null || true
+
+uninstall:
+	@rm -f "$(PREFIX)/bin/smg" "$(PREFIX)/bin/smg-gui"
+	@rm -f "$(PREFIX)/share/applications/smg-catalogo.desktop" \
+	       "$(PREFIX)/share/applications/smg-instalador.desktop" \
+	       "$(PREFIX)/share/kio/servicemenus/smg-instalar.desktop" \
+	       "$(PREFIX)/share/nemo/actions/smg-instalar.nemo_action"
+	@rm -f "$(ICON_DIR)/scalable/apps/smg-catalogo.svg" \
+	       "$(ICON_DIR)/256x256/apps/smg-catalogo.png" \
+	       "$(ICON_DIR)/128x128/apps/smg-catalogo.png" \
+	       "$(ICON_DIR)/64x64/apps/smg-catalogo.png" \
+	       "$(ICON_DIR)/48x48/apps/smg-catalogo.png"
+	@gtk-update-icon-cache -f -t "$(ICON_DIR)" 2>/dev/null || true
+	@update-desktop-database "$(PREFIX)/share/applications" 2>/dev/null || true
+	@kbuildsycoca6 --noincremental 2>/dev/null || true
 
 clean:
 	rm -rf $(BUILD_DIR)

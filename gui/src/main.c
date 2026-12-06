@@ -42,13 +42,27 @@ int main(int argc, char **argv) {
     }
 
     bool is_settings = (settings_id != NULL && settings_id[0] != '\0');
+    bool is_setup = (setup_path != NULL && setup_path[0] != '\0');
+    bool is_catalog = !is_settings && !is_setup;
 
     gpui_window_options_t opts = gpui_window_options_default();
-    opts.title = is_settings ? "Ajustes — secure-my-games" : "Instalar — secure-my-games";
-    opts.width = 640;
-    opts.height = is_settings ? 780 : 640;
+    opts.app_id = "smg-catalogo";
+    if (is_settings) {
+        opts.title = "SMG — Ajustes";
+        opts.width = 640;
+        opts.height = 780;
+    } else if (is_setup) {
+        opts.title = "SMG — Instalar";
+        opts.width = 640;
+        opts.height = 640;
+    } else {
+        opts.title = "SMG";
+        opts.width = 820;
+        opts.height = 560;
+    }
     opts.resizable = true;
     opts.vsync = true;
+    opts.client_decorations = true;
 
     gpui_window_t *win = gpui_window_create(&opts);
     if (!win) {
@@ -61,14 +75,18 @@ int main(int argc, char **argv) {
     gui_app_t app;
     gui_app_init(&app, win, use_current_display);
     app.settings_mode = is_settings;
+    app.catalog_mode = is_catalog;
 
     gpui_window_set_render_cb(win, gui_render, &app);
     gpui_window_set_key_cb(win, gui_on_global_key, &app);
+    gpui_window_set_file_drop_cb(win, gui_on_file_drop, &app);
 
     if (is_settings) {
         gui_start_settings_load(&app, settings_id);
-    } else if (setup_path && setup_path[0] != '\0') {
+    } else if (is_setup) {
         gui_start_plan(&app, setup_path);
+    } else {
+        gui_start_catalog_load(&app);
     }
 
     int rc = gpui_window_run(win);

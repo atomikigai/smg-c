@@ -18,9 +18,11 @@
 #define SMG_GUI_MAX_FINDINGS   64
 #define SMG_GUI_MAX_EVENTS     256
 #define SMG_GUI_TRANSFER_CAP   64
+#define SMG_GUI_MAX_CATALOG    64
 
 typedef enum gui_screen {
-    SCREEN_CHOOSE = 0,
+    SCREEN_CATALOG = 0,
+    SCREEN_CHOOSE,
     SCREEN_LOADING,
     SCREEN_PREPARE,
     SCREEN_INSTALLING,
@@ -29,6 +31,50 @@ typedef enum gui_screen {
     SCREEN_SETTINGS,
     SCREEN_FAILED
 } gui_screen_t;
+
+typedef struct gui_catalog_item {
+    char id[128];
+    char name[256];
+    char status[32]; /* "installed", "install_failed", "created" */
+    char dest[1024];
+    char setup[1024];
+    char exe[1024];
+    char runtime[256];
+    char game_dir[1024];
+    char icon[1024];
+    char cover[1024];
+    uint64_t updated_at_ms;
+    uint64_t verified_files;
+    bool setup_exists;
+    bool dest_exists;
+    gpui_surface_t *icon_surf;
+    bool icon_valid;
+    gpui_surface_t *cover_surf;
+    bool cover_valid;
+    bool menu_open;
+} gui_catalog_item_t;
+
+typedef struct gui_catalog_state {
+    bool loaded;
+    bool loading;
+    char library[1024];
+    bool library_configured;
+    bool has_free;
+    uint64_t free_bytes;
+    bool saving_library;
+    gui_catalog_item_t items[SMG_GUI_MAX_CATALOG];
+    size_t count;
+    gpui_kit_input_state_t search;
+    gpui_kit_scroll_state_t scroll;
+    char drop_error[256];
+    /* Modals triggered from 3-dot DVD cover menu */
+    int props_idx;
+    bool props_open;
+    int delete_idx;
+    bool delete_open;
+    bool delete_files;
+    bool deleting;
+} gui_catalog_state_t;
 
 typedef struct gui_component {
     char name[128];
@@ -90,8 +136,12 @@ typedef struct gui_transfer {
 } gui_transfer_t;
 
 typedef struct gui_install_state {
+    bool active;
     bool packages_only;
     bool accept_risk;
+    char game_id[128];
+    char game_name[256];
+    char icon[1024];
     int step;
     int total;
     char headline[256];
@@ -139,6 +189,13 @@ typedef struct gui_settings_state {
 
 typedef enum gui_event_kind {
     GUI_EV_NONE = 0,
+    GUI_EV_CATALOG_OK,
+    GUI_EV_CATALOG_ERR,
+    GUI_EV_COVER_READY,
+    GUI_EV_PICK_COVER,
+    GUI_EV_GAME_DELETED,
+    GUI_EV_PICK_LIBRARY,
+    GUI_EV_LIBRARY_SAVED,
     GUI_EV_PLAN_OK,
     GUI_EV_PLAN_ERR,
     GUI_EV_SETTINGS_OK,
@@ -162,8 +219,10 @@ typedef struct gui_app {
     char smg_bin[1024];
     bool use_current_display;
     bool settings_mode;
+    bool catalog_mode;
 
     gui_screen_t screen;
+    gui_catalog_state_t catalog;
     gui_plan_t plan;
     gui_install_state_t inst;
     gui_done_info_t done;
@@ -172,6 +231,10 @@ typedef struct gui_app {
 
     char error_msg[512];
     int error_code;
+
+    /* App brand logo PNG surface */
+    gpui_surface_t *brand_surf;
+    bool brand_valid;
 
     /* Game icon PNG surface */
     gpui_surface_t *icon_surf;
@@ -219,11 +282,25 @@ void gui_refresh_icon(gui_app_t *app, const char *icon_path);
 /* Event queue + JSON parsers (exposed for headless tests) */
 void gui_push_event(gui_app_t *app, gui_event_kind_t kind, int code, bool flag, const char *text);
 void gui_drain_events(gui_app_t *app);
+bool gui_parse_catalog_json(gui_app_t *app, const char *json, char *err_buf, size_t err_cap);
 bool gui_parse_plan_json(gui_app_t *app, const char *json, char *err_buf, size_t err_cap);
 bool gui_parse_settings_json(gui_app_t *app, const char *json, char *err_buf, size_t err_cap);
 void gui_apply_install_line(gui_app_t *app, const char *line);
 
-/* Asynchronous actions */
+/* Asynchronous actions & catalog helpers */
+void gui_start_catalog_load(gui_app_t *app);
+void gui_start_cover_fetch(gui_app_t *app);
+void gui_start_pick_cover(gui_app_t *app, const char *game_id);
+bool gui_apply_custom_cover(gui_app_t *app, const char *game_id, const char *src_path,
+                            char *err_buf, size_t err_cap);
+void gui_start_game_delete(gui_app_t *app, const char *game_id, bool delete_files);
+void gui_start_pick_library(gui_app_t *app);
+void gui_start_library_set(gui_app_t *app, const char *dir_path);
+void gui_return_to_catalog(gui_app_t *app, bool refresh);
+void gui_send_install_to_background(gui_app_t *app);
+void gui_open_active_install(gui_app_t *app);
+bool gui_resolve_dropped_setup(const char *path, char *out_setup, size_t cap);
+void gui_on_file_drop(gpui_window_t *win, const char *const *paths, size_t count, void *user_data);
 void gui_start_plan(gui_app_t *app, const char *setup_path);
 void gui_start_settings_load(gui_app_t *app, const char *game_id);
 void gui_start_settings_save(gui_app_t *app, bool launch_after);
@@ -232,6 +309,7 @@ void gui_start_pick_setup(gui_app_t *app);
 void gui_start_pick_folder(gui_app_t *app);
 void gui_cancel_install(gui_app_t *app);
 void gui_launch_game(gui_app_t *app, const char *game_id);
+void gui_launch_game_keep_open(gui_app_t *app, const char *game_id, const char *game_name);
 void gui_open_folder(const char *path);
 
 #endif /* SMG_GUI_STATE_H */

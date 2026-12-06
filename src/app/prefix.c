@@ -577,13 +577,15 @@ smg_err_t smg_prefix_cli(int argc, char **argv) {
     } else if (strcmp(sub, "remove") == 0) {
         const char *game = NULL;
         bool force = false;
+        bool delete_files = false;
         for (int i = 1; i < argc; i++) {
             if (strcmp(argv[i], "--force") == 0) force = true;
+            else if (strcmp(argv[i], "--delete-files") == 0) delete_files = true;
             else if (!game) game = argv[i];
             else { err = smg_err_new(2, "argumento inesperado: %s", argv[i]); break; }
         }
         if (smg_is_ok(err) && !game) {
-            err = smg_err_new(2, "uso: smg prefix remove <JUEGO> [--force]");
+            err = smg_err_new(2, "uso: smg prefix remove <JUEGO> [--force] [--delete-files]");
         }
         if (smg_is_ok(err)) {
             char *gdir = NULL;
@@ -606,6 +608,7 @@ smg_err_t smg_prefix_cli(int argc, char **argv) {
                     }
                     if (confirmed) {
                         char *gj = smg_path_join(gdir, "game.json");
+                        char *game_dest = NULL;
                         yyjson_doc *doc = NULL;
                         smg_err_t jerr = smg_json_read_file(gj, &doc);
                         free(gj);
@@ -613,6 +616,9 @@ smg_err_t smg_prefix_cli(int argc, char **argv) {
                             yyjson_val *r = yyjson_doc_get_root(doc);
                             const char *rt = smg_json_get_str(r, "runtime");
                             const char *pfx = smg_json_get_str(r, "prefix");
+                            yyjson_val *inst = yyjson_obj_get(r, "installation");
+                            const char *dst = (inst && yyjson_is_obj(inst)) ? smg_json_get_str(inst, "destination") : NULL;
+                            if (dst && dst[0] == '/') game_dest = smg_strdup(dst);
                             if (rt && pfx) {
                                 smg_err_t serr = smg_prefix_stop(gdir, rt, pfx);
                                 if (!smg_is_ok(serr)) {
@@ -634,9 +640,24 @@ smg_err_t smg_prefix_cli(int argc, char **argv) {
                             if (smg_is_ok(err)) {
                                 smg_err_t sc_err = smg_shortcut_remove_silent(game);
                                 smg_err_free(&sc_err);
+                                if (delete_files && game_dest && smg_path_is_dir(game_dest)) {
+                                    const char *home = getenv("HOME");
+                                    bool safe = (strcmp(game_dest, "/") != 0) &&
+                                                (!home || strcmp(game_dest, home) != 0) &&
+                                                (strlen(game_dest) > 4);
+                                    if (safe) {
+                                        smg_err_t derr = smg_rm_rf(game_dest);
+                                        if (!smg_is_ok(derr)) {
+                                            fprintf(stderr, "Aviso: no se pudo eliminar '%s': %s\n",
+                                                    game_dest, derr.msg ? derr.msg : "");
+                                            smg_err_free(&derr);
+                                        }
+                                    }
+                                }
                                 printf("Prefix eliminado: %s\n", game);
                             }
                         }
+                        free(game_dest);
                     }
                 }
                 free(gdir);
