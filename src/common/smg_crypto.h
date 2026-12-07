@@ -21,6 +21,22 @@ uint32_t smg_crc32_final(const smg_crc32_t *c);
 uint32_t smg_crc32_oneshot(smg_crc_kind_t kind, const void *data, size_t len);
 uint32_t smg_crc32_combine(smg_crc_kind_t kind, uint32_t crc1, uint32_t crc2, uint64_t len2);
 
+/* SHA-1 (SHA-NI ASM + scalar fallback; Inno 5.3.9..6.3.x) */
+typedef struct {
+    uint32_t state[5];
+    uint64_t total_len;
+    uint8_t  buf[64];
+    size_t   buf_len;
+} smg_sha1_t;
+
+void smg_sha1_init(smg_sha1_t *ctx);
+void smg_sha1_update(smg_sha1_t *ctx, const void *data, size_t len);
+void smg_sha1_final(smg_sha1_t *ctx, uint8_t out[20]);
+void smg_sha1_hex(const uint8_t digest[20], char out[41]);
+/* Low-level block APIs for benches / differential tests */
+void smg_sha1_blocks(uint32_t st[5], const uint8_t *p, size_t blocks);
+void smg_sha1_blocks_scalar(uint32_t st[5], const uint8_t *p, size_t blocks);
+
 /* SHA-256 (SHA-NI ASM + scalar fallback) */
 typedef struct {
     uint32_t state[8];

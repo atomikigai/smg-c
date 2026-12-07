@@ -20,75 +20,6 @@
 #include <zlib.h>
 
 /* =========================================================================
- * Compact SHA-1 (needed for Inno Setup 5.3.9..6.3.x FileLocation checksums)
- * ========================================================================= */
-typedef struct {
-    uint32_t st[5];
-    uint64_t total;
-    uint8_t  buf[64];
-    size_t   len;
-} inno_sha1_t;
-
-static inline uint32_t s1_rol(uint32_t v, unsigned n) { return (v << n) | (v >> (32u - n)); }
-
-static void sha1_init(inno_sha1_t *c) {
-    c->st[0] = 0x67452301u; c->st[1] = 0xEFCDAB89u; c->st[2] = 0x98BADCFEu;
-    c->st[3] = 0x10325476u; c->st[4] = 0xC3D2E1F0u;
-    c->total = 0; c->len = 0;
-}
-
-static void sha1_block(uint32_t st[5], const uint8_t p[64]) {
-    uint32_t w[80];
-    for (int i = 0; i < 16; i++) {
-        w[i] = ((uint32_t)p[i * 4] << 24) | ((uint32_t)p[i * 4 + 1] << 16) |
-               ((uint32_t)p[i * 4 + 2] << 8) | (uint32_t)p[i * 4 + 3];
-    }
-    for (int i = 16; i < 80; i++) {
-        w[i] = s1_rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
-    }
-    uint32_t a = st[0], b = st[1], c = st[2], d = st[3], e = st[4];
-    for (int i = 0; i < 80; i++) {
-        uint32_t f, k;
-        if (i < 20)      { f = (b & c) | (~b & d); k = 0x5A827999u; }
-        else if (i < 40) { f = b ^ c ^ d;          k = 0x6ED9EBA1u; }
-        else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
-        else             { f = b ^ c ^ d;          k = 0xCA62C1D6u; }
-        uint32_t t = s1_rol(a, 5) + f + e + k + w[i];
-        e = d; d = c; c = s1_rol(b, 30); b = a; a = t;
-    }
-    st[0] += a; st[1] += b; st[2] += c; st[3] += d; st[4] += e;
-}
-
-static void sha1_update(inno_sha1_t *c, const uint8_t *p, size_t n) {
-    c->total += n;
-    if (c->len > 0) {
-        size_t take = 64 - c->len;
-        if (take > n) take = n;
-        memcpy(c->buf + c->len, p, take);
-        c->len += take; p += take; n -= take;
-        if (c->len == 64) { sha1_block(c->st, c->buf); c->len = 0; }
-    }
-    while (n >= 64) { sha1_block(c->st, p); p += 64; n -= 64; }
-    if (n > 0) { memcpy(c->buf, p, n); c->len = n; }
-}
-
-static void sha1_final(inno_sha1_t *c, uint8_t out[20]) {
-    uint64_t bits = c->total * 8ULL;
-    uint8_t pad[128];
-    size_t plen = (c->len < 56) ? (56 - c->len) : (120 - c->len);
-    memset(pad, 0, plen);
-    pad[0] = 0x80u;
-    for (int i = 0; i < 8; i++) pad[plen + (size_t)i] = (uint8_t)(bits >> (56 - i * 8));
-    sha1_update(c, pad, plen + 8);
-    for (int i = 0; i < 5; i++) {
-        out[i * 4]     = (uint8_t)(c->st[i] >> 24);
-        out[i * 4 + 1] = (uint8_t)(c->st[i] >> 16);
-        out[i * 4 + 2] = (uint8_t)(c->st[i] >> 8);
-        out[i * 4 + 3] = (uint8_t)(c->st[i]);
-    }
-}
-
-/* =========================================================================
  * Version & Helper macros
  * ========================================================================= */
 #define VER(a, b, c, d) ((((uint32_t)(a)) << 24) | (((uint32_t)(b)) << 16) | (((uint32_t)(c)) << 8) | ((uint32_t)(d)))
@@ -1719,7 +1650,7 @@ typedef struct {
     uLong       adler;
     smg_crc32_t crc;
     smg_md5_t   md5;
-    inno_sha1_t sha1;
+    smg_sha1_t  sha1;
     smg_sha256_t sha256;
 } loc_hasher_t;
 
@@ -1729,7 +1660,7 @@ static void lh_init(loc_hasher_t *h, smg_inno_csum_kind_t kind) {
     case INNO_CSUM_ADLER32: h->adler = adler32(0L, Z_NULL, 0); break;
     case INNO_CSUM_CRC32:   smg_crc32_init(&h->crc, SMG_CRC_IEEE); break;
     case INNO_CSUM_MD5:     smg_md5_init(&h->md5); break;
-    case INNO_CSUM_SHA1:    sha1_init(&h->sha1); break;
+    case INNO_CSUM_SHA1:    smg_sha1_init(&h->sha1); break;
     case INNO_CSUM_SHA256:  smg_sha256_init(&h->sha256); break;
     }
 }
@@ -1740,7 +1671,7 @@ static void lh_update(loc_hasher_t *h, const uint8_t *p, size_t n) {
     case INNO_CSUM_ADLER32: h->adler = adler32(h->adler, p, (uInt)n); break;
     case INNO_CSUM_CRC32:   smg_crc32_update(&h->crc, p, n); break;
     case INNO_CSUM_MD5:     smg_md5_update(&h->md5, p, n); break;
-    case INNO_CSUM_SHA1:    sha1_update(&h->sha1, p, n); break;
+    case INNO_CSUM_SHA1:    smg_sha1_update(&h->sha1, p, n); break;
     case INNO_CSUM_SHA256:  smg_sha256_update(&h->sha256, p, n); break;
     }
 }
@@ -1751,7 +1682,7 @@ static bool lh_verify(loc_hasher_t *h, const uint8_t expected[32]) {
     case INNO_CSUM_ADLER32: return (uint32_t)h->adler == smg_rd32_le(expected);
     case INNO_CSUM_CRC32:   return smg_crc32_final(&h->crc) == smg_rd32_le(expected);
     case INNO_CSUM_MD5:     smg_md5_final(&h->md5, dig); return memcmp(dig, expected, 16) == 0;
-    case INNO_CSUM_SHA1:    sha1_final(&h->sha1, dig); return memcmp(dig, expected, 20) == 0;
+    case INNO_CSUM_SHA1:    smg_sha1_final(&h->sha1, dig); return memcmp(dig, expected, 20) == 0;
     case INNO_CSUM_SHA256:  smg_sha256_final(&h->sha256, dig); return memcmp(dig, expected, 32) == 0;
     }
     return false;

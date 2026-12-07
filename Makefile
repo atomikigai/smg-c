@@ -111,7 +111,13 @@ GUI_TEST_OBJ  := $(BUILD_DIR)/$(PROFILE)/gui/tests/test_gui.o
 GUI_BIN       := $(BUILD_DIR)/$(PROFILE)/smg-gui
 GUI_TEST_BIN  := $(BUILD_DIR)/$(PROFILE)/test_gui
 
-.PHONY: all gui test-gui release asan tsan debug clang pgo install uninstall clean check-hardening
+BENCH_SRC := scripts/bench/bench_kernels.c
+BENCH_OBJ := $(BUILD_DIR)/$(PROFILE)/scripts/bench/bench_kernels.o
+BENCH_BIN := $(BUILD_DIR)/$(PROFILE)/bench_kernels
+# Link almost all of smg except main() for codec stress benches.
+BENCH_LINK_OBJS := $(filter-out $(BUILD_DIR)/$(PROFILE)/src/main.o,$(C_OBJS)) $(ASM_OBJS)
+
+.PHONY: all gui test-gui release asan tsan debug clang pgo install uninstall clean check-hardening bench
 
 all: $(BIN) $(GUI_BIN)
 	@ln -sf $(PROFILE)/smg $(BUILD_DIR)/smg
@@ -216,6 +222,19 @@ $(GUI_BIN): $(GUI_CORE_OBJS) $(GUI_MAIN_OBJ) $(GPUI_LIB)
 $(GUI_TEST_BIN): $(GUI_CORE_OBJS) $(GUI_TEST_OBJ) $(GPUI_LIB)
 	@mkdir -p $(dir $@)
 	$(CC) $(GUI_CORE_OBJS) $(GUI_TEST_OBJ) $(GPUI_LIB) $(GUI_LDFLAGS) -o $@
+
+$(BENCH_OBJ): $(BENCH_SRC)
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -Ithird_party/libdeflate-gdeflate -c $< -o $@
+
+$(BENCH_BIN): $(BENCH_OBJ) $(BENCH_LINK_OBJS) $(ZSTD_LIB) $(GDEFLATE_LIB)
+	@mkdir -p $(dir $@)
+	$(CC) $(BENCH_OBJ) $(BENCH_LINK_OBJS) $(ZSTD_LIB) $(GDEFLATE_LIB) $(LDFLAGS) -o $@
+
+bench: $(BENCH_BIN)
+	@ln -sf $(PROFILE)/bench_kernels $(BUILD_DIR)/bench_kernels
+	./$(BENCH_BIN) check
+	./$(BENCH_BIN) bench --bytes $$((32*1024*1024)) --iters 6
 
 check-hardening: $(BIN) $(GUI_BIN)
 	@echo "=== smg ==="
