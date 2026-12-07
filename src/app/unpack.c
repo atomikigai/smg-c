@@ -3,6 +3,7 @@
 #include "app/prefix.h"
 #include "app/runtime.h"
 #include "app/sandbox.h"
+#include "app/cancel.h"
 #include "codecs/archive.h"
 #include "codecs/xtool.h"
 #include "common/smg_crypto.h"
@@ -15,6 +16,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -750,6 +752,12 @@ static void xtl_bridge_stop(xtl_bridge_srv_t *s) {
     free(s->err_file);
 }
 
+/* Cancel during extraction (graceful region, see app/cancel.h): stop the boxes and let the
+ * normal error path clean temp-fitgirl, tools-N/work-N and mark the game install_failed. */
+static bool unpack_should_stop(unpack_pool_t *p) {
+    return atomic_load(&p->failed) || smg_cancel_requested();
+}
+
 static void unpack_record_err(unpack_pool_t *p, smg_err_t err) {
     bool exp = false;
     if (atomic_compare_exchange_strong(&p->failed, &exp, true)) {
@@ -826,6 +834,148 @@ static bool tail_unarc_log(const char *log_path, off_t *pos,
     return changed;
 }
 
+/* unarc.dll stops calling back during long external-codec chains (SREP + rpf/ttpf in
+ * big repacks): the log froze at ~800 MB while 100+ GB were being written. So progress
+ * is also measured from the host, independent of the callback:
+ * - offset of the archive fd held by the box processes (/proc/<pid>/fdinfo "pos:")
+ * - the destination file currently open for writing (shown as current file). */
+#define BOX_PID_CAP 512
+
+static size_t box_descendants(pid_t root, pid_t *out, size_t cap) {
+    enum { PROC_CAP = 4096 };
+    pid_t pids[PROC_CAP], ppids[PROC_CAP]; /* per call: workers probe concurrently */
+    size_t n = 0;
+    DIR *d = opendir("/proc");
+    if (!d) return 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL && n < PROC_CAP) {
+        if (!isdigit((unsigned char)de->d_name[0])) continue;
+        int pid = atoi(de->d_name);
+        char path[64], buf[512];
+        snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        ssize_t r = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (r <= 0) continue;
+        buf[r] = '\0';
+        const char *rp = strrchr(buf, ')'); /* comm may contain spaces */
+        int ppid = 0;
+        if (!rp || sscanf(rp + 1, " %*c %d", &ppid) != 1) continue;
+        pids[n] = (pid_t)pid;
+        ppids[n] = (pid_t)ppid;
+        n++;
+    }
+    closedir(d);
+
+    size_t cnt = 0;
+    if (cap == 0) return 0;
+    out[cnt++] = root;
+    for (size_t head = 0; head < cnt && cnt < cap; head++) {
+        for (size_t i = 0; i < n && cnt < cap; i++) {
+            if (ppids[i] == out[head]) out[cnt++] = pids[i];
+        }
+    }
+    return cnt;
+}
+
+static bool fdinfo_read(pid_t pid, int fdn, uint64_t *pos, unsigned *flags) {
+    char path[96], buf[256];
+    snprintf(path, sizeof(path), "/proc/%d/fdinfo/%d", (int)pid, fdn);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    ssize_t r = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (r <= 0) return false;
+    buf[r] = '\0';
+    unsigned long long p = 0;
+    unsigned f = 0;
+    if (sscanf(buf, "pos: %llu flags: %o", &p, &f) != 2) return false;
+    *pos = p;
+    *flags = f;
+    return true;
+}
+
+typedef struct {
+    char     rel[260]; /* path relative to the game folder */
+    uint64_t pos;
+} box_wfile_t;
+
+/* Scans the box process tree once. *arc_pos = furthest offset of the archive fd (if open);
+ * wf = destination files open for writing (temp-fitgirl excluded). */
+static void probe_box_io(pid_t root, const struct stat *arc_st, dev_t dest_dev, const char *dest_folder,
+                         uint64_t *arc_pos, box_wfile_t *wf, size_t wf_cap, size_t *wf_len) {
+    pid_t pids[BOX_PID_CAP];
+    size_t np = box_descendants(root, pids, BOX_PID_CAP);
+    size_t fl = strlen(dest_folder);
+    *arc_pos = 0;
+    *wf_len = 0;
+
+    for (size_t i = 0; i < np; i++) {
+        char dpath[64];
+        snprintf(dpath, sizeof(dpath), "/proc/%d/fd", (int)pids[i]);
+        DIR *d = opendir(dpath);
+        if (!d) continue;
+        struct dirent *de;
+        while ((de = readdir(d)) != NULL) {
+            if (!isdigit((unsigned char)de->d_name[0])) continue;
+            int fdn = atoi(de->d_name);
+            char lpath[96];
+            snprintf(lpath, sizeof(lpath), "/proc/%d/fd/%d", (int)pids[i], fdn);
+            struct stat st;
+            if (stat(lpath, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+            uint64_t pos = 0;
+            unsigned flags = 0;
+            bool is_arc = st.st_dev == arc_st->st_dev && st.st_ino == arc_st->st_ino;
+            if (!is_arc && (st.st_dev != dest_dev || *wf_len >= wf_cap)) continue;
+            if (!fdinfo_read(pids[i], fdn, &pos, &flags)) continue;
+            if (is_arc) {
+                if (pos > *arc_pos) *arc_pos = pos;
+                continue;
+            }
+            if ((flags & O_ACCMODE) == O_RDONLY) continue;
+            char link[PATH_MAX];
+            ssize_t ln = readlink(lpath, link, sizeof(link) - 1);
+            if (ln <= 0) continue;
+            link[ln] = '\0';
+            if (strstr(link, "/temp-fitgirl/")) continue;
+            /* "/smg/game/<folder>/x/y" -> "x/y" */
+            const char *rel = NULL;
+            for (const char *s = link; (s = strchr(s, '/')) != NULL; s++) {
+                if (strncmp(s + 1, dest_folder, fl) == 0 && s[1 + fl] == '/') {
+                    rel = s + 2 + fl;
+                    break;
+                }
+            }
+            if (!rel) continue;
+            box_wfile_t *w = &wf[(*wf_len)++];
+            snprintf(w->rel, sizeof(w->rel), "%s", rel);
+            w->pos = pos;
+        }
+        closedir(d);
+    }
+}
+
+/* Unpacked bytes done = all files before the furthest one being written + its offset. */
+static bool layout_done(const smg_arc_layout_t *l, const box_wfile_t *wf, size_t n,
+                        uint64_t *done, const char **name) {
+    bool hit = false;
+    for (size_t k = 0; k < n; k++) {
+        for (size_t i = 0; i < l->len; i++) {
+            if (strcmp(l->items[i].path, wf[k].rel) != 0) continue;
+            uint64_t pos = wf[k].pos < l->items[i].size ? wf[k].pos : l->items[i].size;
+            uint64_t v = l->items[i].before + pos;
+            if (!hit || v > *done) {
+                *done = v;
+                *name = wf[k].rel;
+            }
+            hit = true;
+            break;
+        }
+    }
+    return hit;
+}
+
 static void emit_unpack_progress(unpack_pool_t *p, size_t wid, uint64_t read_bytes, const char *cur_file) {
     if (!p || !p->prog || !p->prog->json_enabled) return;
     pthread_mutex_lock(&p->mu);
@@ -871,6 +1021,7 @@ smg_err_t smg_unpack_extract_tools(const char *game_dir,
     /* Use an isolated worker prefix clone so system Wine never mutates the game's Proton prefix */
     char *wdir = smg_path_join(game_dir, "work-codecs");
     char *wpfx = smg_path_join(wdir, "prefix");
+    smg_rm_rf(wdir); /* leftovers of an interrupted run would make `cp -a` nest */
     ensure_worker_box_dirs(wdir);
     const char *cp_ref[] = { "cp", "-a", "--reflink=auto", prefix, wpfx, NULL };
     (void)smg_proc_ok(cp_ref, 60000);
@@ -971,7 +1122,11 @@ static void *unpack_worker_fn(void *arg) {
     char *wlog = smg_asprintf("%s/unpack-%zu.log", p->game_dir, wid);
     const char *folder = smg_path_basename(p->dest_dir);
 
-    /* Create worker sandbox dirs + copy tools per worker & tune CLS.ini + arc.ini */
+    /* Create worker sandbox dirs + copy tools per worker & tune CLS.ini + arc.ini.
+     * Leftovers of an interrupted run would make `cp -a` nest (tools-0/tools, prefix/prefix)
+     * and keep stale codecs/prefix, so start from clean copies. */
+    smg_rm_rf(wdir);
+    smg_rm_rf(wtools);
     ensure_worker_box_dirs(wdir);
     const char *cp_tools[] = { "cp", "-a", p->tools_dir, wtools, NULL };
     (void)smg_proc_ok(cp_tools, 30000);
@@ -994,7 +1149,7 @@ static void *unpack_worker_fn(void *arg) {
     uint64_t completed_bytes = 0;
     bool first_iter = true;
     for (;;) {
-        if (atomic_load(&p->failed)) break;
+        if (unpack_should_stop(p)) break;
         size_t idx = first_iter ? wid : atomic_fetch_add(&p->next_idx, 1);
         first_iter = false;
         if (idx >= p->archives->len) break;
@@ -1013,12 +1168,14 @@ static void *unpack_worker_fn(void *arg) {
         }
 
         uint64_t arc_size = 0;
+        struct stat arc_st = { 0 };
         {
             char *ah = smg_path_join(p->setup_folder, arch);
-            struct stat ast;
-            if (ah && stat(ah, &ast) == 0) arc_size = (uint64_t)ast.st_size;
+            if (ah && stat(ah, &arc_st) == 0) arc_size = (uint64_t)arc_st.st_size;
             free(ah);
         }
+        struct stat dest_st = { 0 };
+        bool can_probe = arc_size > 0 && stat(p->dest_dir, &dest_st) == 0;
 
         smg_env_kv_t envs[] = {
             { "WINEDEBUG", "-all" },
@@ -1067,7 +1224,16 @@ static void *unpack_worker_fn(void *arg) {
         off_t log_pos = 0;
         uint64_t total_mb = 0, read_mb = 0, write_mb = 0;
         char cur_file[260] = { 0 };
-        uint64_t last_emit = 0;
+        char last_file[260] = { 0 };
+        uint64_t last_emit = 0, last_cur_b = 0;
+        smg_arc_layout_t layout = { 0 };
+        bool use_layout = false;
+        if (can_probe) {
+            char *ah = smg_path_join(p->setup_folder, arch);
+            smg_err_t lerr = ah ? smg_archive_layout(ah, &layout) : smg_err_new(24, "sin memoria");
+            smg_err_free(&lerr); /* optional: falls back to read offsets */
+            free(ah);
+        }
 
         for (;;) {
             pid_t r = waitpid(pid, &wst, WNOHANG);
@@ -1075,7 +1241,7 @@ static void *unpack_worker_fn(void *arg) {
             if (r < 0 && errno != EINTR) break;
 
             uint64_t now = smg_now_mono_ms();
-            if (atomic_load(&p->failed)) {
+            if (unpack_should_stop(p)) {
                 kill(-pid, SIGTERM);
                 kill(pid, SIGTERM);
                 waitpid(pid, &wst, 0);
@@ -1093,16 +1259,37 @@ static void *unpack_worker_fn(void *arg) {
                 break;
             }
             if (now - last_emit >= 500) {
-                if (tail_unarc_log(wlog, &log_pos, &total_mb, &read_mb, &write_mb, cur_file, sizeof(cur_file))) {
-                    uint64_t est_mb = read_mb > 0 ? read_mb : write_mb;
-                    uint64_t cur_b = est_mb << 20;
-                    if (arc_size > 0 && cur_b > arc_size) cur_b = arc_size;
+                bool changed = tail_unarc_log(wlog, &log_pos, &total_mb, &read_mb, &write_mb, cur_file, sizeof(cur_file));
+                uint64_t est_mb = read_mb > 0 ? read_mb : write_mb;
+                uint64_t cur_b = est_mb << 20;
+                if (can_probe) {
+                    uint64_t arc_pos = 0, done = 0;
+                    box_wfile_t wf[8];
+                    size_t wn = 0;
+                    const char *wname = NULL;
+                    probe_box_io(pid, &arc_st, dest_st.st_dev, folder, &arc_pos, wf, 8, &wn);
+                    if (arc_pos > cur_b) cur_b = arc_pos;
+                    if (layout.total > 0 && layout_done(&layout, wf, wn, &done, &wname)) {
+                        use_layout = true;
+                        snprintf(cur_file, sizeof(cur_file), "%s", wname);
+                        cur_b = (uint64_t)((double)arc_size * ((double)done / (double)layout.total));
+                    } else if (wn > 0) {
+                        snprintf(cur_file, sizeof(cur_file), "%s", wf[0].rel);
+                    }
+                    /* Once unpacked-bytes progress is available, raw read offsets are not comparable */
+                    if (use_layout && cur_b < last_cur_b) cur_b = last_cur_b;
+                }
+                if (arc_size > 0 && cur_b > arc_size) cur_b = arc_size;
+                if (changed || cur_b != last_cur_b || strcmp(cur_file, last_file) != 0) {
                     emit_unpack_progress(p, wid, completed_bytes + cur_b, cur_file);
+                    last_cur_b = cur_b;
+                    snprintf(last_file, sizeof(last_file), "%s", cur_file);
                 }
                 last_emit = now;
             }
             usleep(100000);
         }
+        smg_archive_layout_free(&layout);
         if (aborted) break;
         if (timed_out) {
             unpack_record_err(p, smg_err_new(46, "la extracción excedió el plazo; revisa '%s'", wlog));
@@ -1237,6 +1424,8 @@ smg_err_t smg_unpack_extract_all(const char *game_dir,
     pthread_mutex_init(&up.mu, NULL);
 
     pthread_t *th = calloc(wanted_workers, sizeof(pthread_t));
+    smg_cancel_set_graceful(true);
+
     for (size_t i = 0; i < wanted_workers; i++) {
         struct { unpack_pool_t *pool; size_t id; } *a = malloc(sizeof(*a));
         a->pool = &up;
@@ -1245,6 +1434,12 @@ smg_err_t smg_unpack_extract_all(const char *game_dir,
     }
     for (size_t i = 0; i < wanted_workers; i++) pthread_join(th[i], NULL);
     free(th);
+
+    smg_cancel_set_graceful(false);
+    if (smg_cancel_requested()) {
+        smg_err_free(&up.first_err);
+        up.first_err = smg_err_new(130, "instalación cancelada");
+    }
 
     /* Remove temporary codec scratch directory inside dest */
     char *tf = smg_path_join(dest_dir, "temp-fitgirl");

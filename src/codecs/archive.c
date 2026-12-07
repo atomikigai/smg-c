@@ -1437,6 +1437,42 @@ smg_err_t smg_archive_verify_extracted(const char *archive_path, const char *out
     return err;
 }
 
+smg_err_t smg_archive_layout(const char *archive_path, smg_arc_layout_t *out) {
+    memset(out, 0, sizeof(*out));
+    arc_volume_t vol;
+    smg_err_t err = arc_volume_open(archive_path, &vol);
+    if (!smg_is_ok(err)) return err;
+
+    size_t n = 0;
+    for (size_t i = 0; i < vol.block_count; i++) n += vol.blocks[i].file_count;
+    out->items = n ? calloc(n, sizeof(*out->items)) : NULL;
+    if (n && !out->items) {
+        arc_volume_free(&vol);
+        return smg_err_new(24, "sin memoria");
+    }
+    for (size_t i = 0; i < vol.block_count; i++) {
+        for (size_t j = 0; j < vol.blocks[i].file_count; j++) {
+            arc_member_t *m = &vol.blocks[i].files[j];
+            if (m->directory) continue;
+            smg_arc_entry_t *e = &out->items[out->len++];
+            e->path = m->path; /* take ownership */
+            m->path = NULL;
+            e->before = out->total;
+            e->size = m->size;
+            out->total += m->size;
+        }
+    }
+    arc_volume_free(&vol);
+    return SMG_OK;
+}
+
+void smg_archive_layout_free(smg_arc_layout_t *l) {
+    if (!l) return;
+    for (size_t i = 0; i < l->len; i++) free(l->items[i].path);
+    free(l->items);
+    memset(l, 0, sizeof(*l));
+}
+
 smg_err_t smg_archive_cli(int argc, char **argv) {
     if (argc < 1) {
         return smg_err_new(2, "uso: smg archive <list|extract|verify|decode-srep|decode-xtool|inspect-magic2> ...");

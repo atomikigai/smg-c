@@ -38,7 +38,10 @@ else
   $(error Unknown PROFILE=$(PROFILE); use release, asan, tsan, or debug)
 endif
 
-CFLAGS := $(BASE_CFLAGS) $(WARN_FLAGS) $(OPT_FLAGS) $(EXTRA_OPT)
+# -MMD -MP: rebuild objects when any included header changes (also ../gpui-c headers);
+# without it smg-gui linked objects built against different struct layouts.
+DEP_FLAGS := -MMD -MP
+CFLAGS := $(BASE_CFLAGS) $(WARN_FLAGS) $(OPT_FLAGS) $(EXTRA_OPT) $(DEP_FLAGS)
 ASFLAGS := -I$(BUILD_DIR)/embedded
 LDFLAGS := $(BASE_LDFLAGS) $(LINK_EXTRA) $(EXTRA_LINK)
 
@@ -98,7 +101,7 @@ else
 endif
 GUI_PKG_CFLAGS := $(shell pkg-config --cflags yyjson freetype2 fontconfig wayland-client wayland-cursor wayland-egl xkbcommon egl glesv2 x11 libpng libjpeg)
 GUI_PKG_LIBS   := $(shell pkg-config --libs yyjson freetype2 fontconfig wayland-client wayland-cursor wayland-egl xkbcommon egl glesv2 x11 libpng libjpeg)
-GUI_CFLAGS     := -std=c17 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Igui/src -I$(GPUI_C_DIR)/include $(GUI_PKG_CFLAGS) $(WARN_FLAGS) $(OPT_FLAGS)
+GUI_CFLAGS     := -std=c17 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -Igui/src -I$(GPUI_C_DIR)/include $(GUI_PKG_CFLAGS) $(WARN_FLAGS) $(OPT_FLAGS) $(DEP_FLAGS)
 GUI_LDFLAGS    := -pthread -Wl,-z,noexecstack -Wl,-z,relro -Wl,-z,now $(GUI_PKG_LIBS) -lm $(LINK_EXTRA)
 
 GUI_CORE_SRCS := gui/src/gui_state.c gui/src/gui_views.c
@@ -261,3 +264,5 @@ uninstall:
 
 clean:
 	rm -rf $(BUILD_DIR)
+
+-include $(C_OBJS:.o=.d) $(GUI_CORE_OBJS:.o=.d) $(GUI_MAIN_OBJ:.o=.d) $(GUI_TEST_OBJ:.o=.d)

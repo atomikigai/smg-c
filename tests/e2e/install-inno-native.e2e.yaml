@@ -23,6 +23,10 @@ steps:
       run: [sh, -c, 'mkdir -p "$HOME/Desktop" "$XDG_CONFIG_HOME" && echo ''XDG_DESKTOP_DIR="$HOME/Desktop"'' > "$XDG_CONFIG_HOME/user-dirs.dirs"']
   - run:
       run:
+        - bash
+        - -c
+        - 'set -o pipefail; "$@" | tee native-install.log'
+        - smg-install
         - ${repo}/build/release/smg
         - install
         - --native
@@ -37,7 +41,6 @@ steps:
         - 3ef13f9f8f9afb933cedb65168336b7cdcf7f70b86b2447bb5e985001947de7a
         - ${repo}/e2e/datos/inno-native/setup.exe
       expect_contains: 'Instalado: native-inno'
-      save_stdout: native_install_log
       expect_file:
         game/data/payload.txt: 'Archivo de prueba para la extracción nativa.'
         store/secure-my-games/games/native-inno/recipe.json: 'inno-nativo'
@@ -74,14 +77,15 @@ steps:
         - -c
         - |
           import json, shutil, subprocess, sys
+          from pathlib import Path
 
           if shutil.which('clamscan'):
               version = subprocess.check_output(['clamscan', '--version'], text=True)
               if version.count('/') >= 2:
-                  events = [json.loads(line) for line in sys.argv[1].splitlines() if line.startswith('{')]
+                  events = [json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines() if line.startswith('{')]
                   report = next(event for event in events if event['event'] == 'scan')
                   assert report['clamav']['status'] == 'ok', report
-        - ${var:native_install_log}
+        - native-install.log
   - run:
       run: [sha256sum, game/bin/game.exe]
       expect_contains: c9afbd7e7c824a7ff843a5f26aa7e48ac7dc6173d554240040595ee0dcf43756

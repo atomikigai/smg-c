@@ -936,6 +936,9 @@ void gui_apply_install_line(gui_app_t *app, const char *line) {
                 gui_start_catalog_load(app);
             }
         }
+    } else if (strcmp(ev, "error") == 0 && app->cancel_requested) {
+        /* User cancel: smg reports code 130; GUI_EV_INSTALL_EXIT shows "Instalación cancelada" */
+        app->inst.active = false;
     } else if (strcmp(ev, "error") == 0) {
         int code = (int)json_u64(root, "code", 1);
         const char *msg = json_str(root, "message");

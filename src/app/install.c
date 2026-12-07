@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
+#include "app/cancel.h"
 #include "app/install.h"
 #include "app/inspect.h"
 #include "app/native.h"
@@ -23,6 +24,8 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <limits.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <sys/mman.h>
@@ -1088,8 +1091,9 @@ static yyjson_mut_val *build_recipe_obj(yyjson_mut_doc *doc,
     yyjson_mut_obj_add_val(doc, o, "arguments", aa);
     yyjson_mut_obj_add_val(doc, o, "environment", yyjson_mut_obj(doc));
     yyjson_mut_obj_add_str(doc, o, "runtime", runtime);
-    yyjson_mut_obj_add_str(doc, o, "log", log_path ? log_path : "");
-    yyjson_mut_obj_add_str(doc, o, "inno_log", inno_log ? inno_log : "");
+    /* Only setup.exe-in-the-box writes these logs; other modes would point at missing files */
+    if (log_path) yyjson_mut_obj_add_str(doc, o, "log", log_path);
+    if (inno_log) yyjson_mut_obj_add_str(doc, o, "inno_log", inno_log);
 
     yyjson_mut_val *sb = yyjson_mut_obj(doc);
     yyjson_mut_obj_add_bool(doc, sb, "network", false);
@@ -1122,7 +1126,11 @@ static yyjson_mut_val *build_recipe_obj(yyjson_mut_doc *doc,
     return o;
 }
 
-static smg_err_t update_game_json(const char *gjson, const char *status, yyjson_mut_doc *rec_doc_opt) {
+/* game.json writes are serialized with the cancel watcher (install_on_abort). */
+static pthread_mutex_t g_gjson_mu = PTHREAD_MUTEX_INITIALIZER;
+static char g_cancel_gjson[PATH_MAX];
+
+static smg_err_t update_game_json_unlocked(const char *gjson, const char *status, yyjson_mut_doc *rec_doc_opt) {
     yyjson_doc *prev = NULL;
     smg_err_t err = smg_json_read_file(gjson, &prev);
     if (!smg_is_ok(err)) return err;
@@ -1144,7 +1152,32 @@ static smg_err_t update_game_json(const char *gjson, const char *status, yyjson_
     return err;
 }
 
+static smg_err_t update_game_json(const char *gjson, const char *status, yyjson_mut_doc *rec_doc_opt) {
+    pthread_mutex_lock(&g_gjson_mu);
+    smg_err_t err = update_game_json_unlocked(gjson, status, rec_doc_opt);
+    pthread_mutex_unlock(&g_gjson_mu);
+    return err;
+}
+
+/* Hard cancel (outside the extraction's graceful region): a game left "installing" becomes
+ * "install_failed" so the catalog offers to retry. The mutex stays held: the process exits
+ * right after, so no later write can overwrite this one. */
+static void install_on_abort(void) {
+    pthread_mutex_lock(&g_gjson_mu);
+    if (!g_cancel_gjson[0]) return;
+    yyjson_doc *d = NULL;
+    smg_err_t err = smg_json_read_file(g_cancel_gjson, &d);
+    if (!smg_is_ok(err)) { smg_err_free(&err); return; }
+    const char *st = yyjson_get_str(yyjson_obj_get(yyjson_doc_get_root(d), "status"));
+    bool installing = st && strcmp(st, "installing") == 0;
+    yyjson_doc_free(d);
+    if (!installing) return;
+    err = update_game_json_unlocked(g_cancel_gjson, "install_failed", NULL);
+    smg_err_free(&err);
+}
+
 smg_err_t smg_install_execute(const smg_install_opts_t *opts) {
+    smg_cancel_init(install_on_abort);
     smg_progress_t prog;
     smg_progress_init(&prog, opts->progress_json);
 
@@ -1559,6 +1592,9 @@ smg_err_t smg_install_execute(const smg_install_opts_t *opts) {
     uint64_t stamp = smg_now_unix_ms();
     char *log_path = smg_asprintf("%s/%s-%llu.log", log_dir, id, (unsigned long long)stamp);
     char *inno_log = smg_asprintf("%s/%s-%llu.inno.log", log_dir, id, (unsigned long long)stamp);
+    bool setup_mode = !native && !own_mode; /* the only mode that writes log_path/inno_log */
+    const char *rec_log = setup_mode ? log_path : NULL;
+    const char *rec_inno = setup_mode ? inno_log : NULL;
     free(log_dir);
 
     smg_strvec_t setup_args;
@@ -1569,10 +1605,13 @@ smg_err_t smg_install_execute(const smg_install_opts_t *opts) {
         yyjson_mut_doc *idoc = yyjson_mut_doc_new(NULL);
         yyjson_mut_doc_set_root(idoc, build_recipe_obj(idoc, mode_str, selected_comp, prereqs, prereq_cnt,
                                                        &rep, scan_report_path, dest, &setup_args, rt,
-                                                       log_path, inno_log, disp_str, mem_limit,
+                                                       rec_log, rec_inno, disp_str, mem_limit,
                                                        false, NULL, NULL, false, 0, NULL, 0, 0, &prog));
         err = update_game_json(gjson, "installing", idoc);
         yyjson_mut_doc_free(idoc);
+        pthread_mutex_lock(&g_gjson_mu);
+        snprintf(g_cancel_gjson, sizeof(g_cancel_gjson), "%s", gjson);
+        pthread_mutex_unlock(&g_gjson_mu);
     }
 
     smg_progress_step(&prog, 3, 6, "Desempaquetando en la caja aislada");
@@ -1866,7 +1905,7 @@ smg_err_t smg_install_execute(const smg_install_opts_t *opts) {
         yyjson_mut_doc *cdoc = yyjson_mut_doc_new(NULL);
         yyjson_mut_doc_set_root(cdoc, build_recipe_obj(cdoc, mode_str, selected_comp, prereqs, prereq_cnt,
                                                        &rep, scan_report_path, dest, &setup_args, rt,
-                                                       log_path, inno_log, disp_str, mem_limit,
+                                                       rec_log, rec_inno, disp_str, mem_limit,
                                                        true, exe_path, exe_sha, has_manifest, verified_cnt,
                                                        NULL, 0, 0, &prog));
         err = update_game_json(gjson, "installing", cdoc);
@@ -1888,7 +1927,7 @@ smg_err_t smg_install_execute(const smg_install_opts_t *opts) {
         yyjson_mut_doc *fdoc = yyjson_mut_doc_new(NULL);
         yyjson_mut_doc_set_root(fdoc, build_recipe_obj(fdoc, mode_str, selected_comp, prereqs, prereq_cnt,
                                                        &rep, scan_report_path, dest, &setup_args, rt,
-                                                       log_path, inno_log, disp_str, mem_limit,
+                                                       rec_log, rec_inno, disp_str, mem_limit,
                                                        true, exe_path, exe_sha, has_manifest, verified_cnt,
                                                        receipts, receipt_cnt, secs, &prog));
         char *rec_path = smg_path_join(gdir, "recipe.json");
